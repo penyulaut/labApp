@@ -24,12 +24,12 @@ export default function HistoryScreen() {
         subtitle="Pantau kehadiran dan aktivitas laboratoriummu."
       />
       <DemoNotice>Riwayat dan statistik menggunakan data contoh, bukan catatan server.</DemoNotice>
-      <View style={styles.stats}>
+      {/* <View style={styles.stats}>
         <Summary label="Jam piket" value="24 jam" />
         <Summary label="Sesi mengajar" value="8 sesi" />
         <Summary label="Terlambat" value="1 kali" />
         <Summary label="Kehadiran" value="96%" />
-      </View>
+      </View> */}
       <Panel style={styles.filterPanel}>
         <ChoiceChips label="Bulan" options={['Februari', 'Januari', 'Semua']} selected={month} onSelect={setMonth} />
         <ChoiceChips label="Tahun" options={['2025', '2024', 'Semua']} selected={year} onSelect={setYear} />

@@ -3,8 +3,10 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AppButton, ChoiceChips, DemoNotice, Page, Panel, ScreenHeading, StatusPill } from '@/components/labassist-ui';
-import { colors, ScheduleKind, schedules } from '@/constants/labassist';
+import { colors, schedules } from '@/constants/labassist';
+import type { ScheduleKind } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
+import { formatScheduleDate, getScheduleDateBadge, getScheduleWeekday } from '@/domain/labassist';
 
 const days = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat'];
 
@@ -13,7 +15,7 @@ export default function ScheduleScreen() {
   const [kind, setKind] = useState<ScheduleKind>('Piket');
   const [day, setDay] = useState('Senin');
   const { attendance } = useLabAssist();
-  const filtered = schedules.filter((item) => item.kind === kind && item.day === day);
+  const filtered = schedules.filter((item) => item.kind === kind && getScheduleWeekday(item.date) === day);
 
   return (
     <Page>
@@ -34,19 +36,23 @@ export default function ScheduleScreen() {
           const state = attendance[item.id];
           const checkedIn = state === 'Sudah masuk';
           const completed = state === 'Selesai';
+          const dateBadge = getScheduleDateBadge(item.date);
           return (
             <Panel key={item.id} style={styles.scheduleCard}>
               <View style={styles.dateBadge}>
-                <Text style={styles.dateNumber}>{item.date.split(' ')[0]}</Text>
-                <Text style={styles.dateMonth}>{item.date.split(' ')[1]}</Text>
+                <Text style={styles.dateNumber}>{dateBadge.day}</Text>
+                <Text style={styles.dateMonth}>{dateBadge.month}</Text>
               </View>
               <View style={styles.cardContent}>
                 <View style={styles.titleRow}>
                   <Text style={styles.title}>{item.title}</Text>
                   <StatusPill label={state || item.status} tone={checkedIn ? 'green' : completed ? 'gray' : 'amber'} />
                 </View>
-                <Text style={styles.detail}>{item.time} · {item.location}</Text>
-                <Text style={styles.detail}>{item.shift} · {item.people}</Text>
+                <Text style={styles.detail}>{formatScheduleDate(item.date)}</Text>
+                <Text style={styles.detail}>{item.startTime}–{item.endTime} · {item.location}</Text>
+                <Text style={styles.detail}>
+                  {item.className ? `${item.className} · ` : ''}Asisten: {item.people}
+                </Text>
                 {item.lecturer ? <Text style={styles.detail}>Dosen: {item.lecturer}</Text> : null}
                 <View style={styles.actions}>
                   <AppButton

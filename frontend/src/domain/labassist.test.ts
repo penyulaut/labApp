@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import { sampleActivities } from '../constants/labassist';
-import { filterActivities, validateCheckOut } from './labassist';
+import {
+  filterActivities,
+  formatTime,
+  getScheduleWeekday,
+  toDateKey,
+  validateCheckOut,
+} from './labassist';
 
 describe('LabAssist demo behavior', () => {
   it('filters history by activity type, month, and year', () => {
@@ -19,6 +25,14 @@ describe('LabAssist demo behavior', () => {
     expect(
       filterActivities(sampleActivities, { kind: 'Semua', month: 'Januari', year: '2025' }),
     ).toHaveLength(0);
+  });
+
+  it('keeps the selected local date and derives its weekday', () => {
+    const selectedDate = new Date(2025, 1, 24);
+
+    expect(toDateKey(selectedDate)).toBe('2025-02-24');
+    expect(getScheduleWeekday(toDateKey(selectedDate))).toBe('Senin');
+    expect(formatTime(new Date(2025, 1, 24, 7, 30))).toBe('07:30');
   });
 
   it('requires a meaningful activity log before piket checkout', () => {

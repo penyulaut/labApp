@@ -4,6 +4,7 @@ import { Alert, StyleSheet, Text, View } from 'react-native';
 
 import { AppButton, ChoiceChips, DemoNotice, Page, Panel, ScreenHeading, TextField } from '@/components/labassist-ui';
 import { assistants, colors, schedules } from '@/constants/labassist';
+import { formatScheduleDate } from '@/domain/labassist';
 
 export default function SwapScreen() {
   const router = useRouter();
@@ -29,7 +30,7 @@ export default function SwapScreen() {
     const schedule = schedules.find((item) => item.id === scheduleId);
     Alert.alert(
       'Pengajuan tersimpan',
-      `${schedule?.title} · ${schedule?.day}, ${schedule?.date}\nPengganti: ${substitute}\nStatus: Menunggu pengganti\n\nData ini hanya tersimpan di sesi demo.`,
+      `${schedule?.title}${schedule?.className ? ` · ${schedule.className}` : ''} · ${schedule ? formatScheduleDate(schedule.date) : ''}\nPengganti: ${substitute}\nStatus: Menunggu pengganti\n\nData ini hanya tersimpan di sesi demo.`,
       [{ text: 'Selesai', onPress: () => router.back() }],
     );
   };
@@ -49,8 +50,12 @@ export default function SwapScreen() {
         {schedules.map((item) => (
           <View key={item.id} style={styles.scheduleChoice}>
             <View style={styles.choiceText}>
-              <Text style={styles.scheduleTitle}>{item.title} · {item.shift}</Text>
-              <Text style={styles.scheduleDetail}>{item.day}, {item.date} · {item.time}</Text>
+              <Text style={styles.scheduleTitle}>
+                {item.title}{item.className ? ` · ${item.className}` : ''}
+              </Text>
+              <Text style={styles.scheduleDetail}>
+                {formatScheduleDate(item.date)} · {item.startTime}–{item.endTime}
+              </Text>
             </View>
             <AppButton
               compact

@@ -5,11 +5,12 @@ import { Alert, Image, StyleSheet, Text, View } from 'react-native';
 import { AppButton, ChoiceChips, DemoNotice, Page, Panel, ScreenHeading, TextField } from '@/components/labassist-ui';
 import { colors, schedules } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
+import { formatScheduleDate, getScheduleWeekday } from '@/domain/labassist';
 
 const mySchedules = schedules.filter(
   (item) =>
     item.people.includes('Aditya Nugraha') &&
-    (item.day === 'Senin' || item.day === 'Selasa'),
+    (getScheduleWeekday(item.date) === 'Senin' || getScheduleWeekday(item.date) === 'Selasa'),
 );
 
 export default function LeaveScreen() {
@@ -56,7 +57,9 @@ export default function LeaveScreen() {
         <Text style={styles.fieldLabel}>Jadwal yang tidak dapat dihadiri</Text>
         {mySchedules.map((item) => (
           <View key={item.id} style={styles.scheduleChoice}>
-            <Text style={styles.scheduleText}>{item.title} · {item.day}, {item.date} · {item.time}</Text>
+            <Text style={styles.scheduleText}>
+              {item.title}{item.className ? ` · ${item.className}` : ''} · {formatScheduleDate(item.date)} · {item.startTime}–{item.endTime}
+            </Text>
             <AppButton
               compact
               variant={scheduleId === item.id ? 'primary' : 'outline'}

@@ -1,4 +1,61 @@
-import { Activity, ScheduleKind } from '../constants/labassist';
+import type { Activity, ScheduleKind } from '../constants/labassist';
+
+function parseScheduleDate(date: string): Date {
+  const [year, month, day] = date.split('-').map(Number);
+  return new Date(year, month - 1, day);
+}
+
+export function toDateKey(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function formatTime(date: Date): string {
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${hours}:${minutes}`;
+}
+
+export function getScheduleWeekday(date: string): string {
+  return parseScheduleDate(date).toLocaleDateString('id-ID', { weekday: 'long' });
+}
+
+export function formatScheduleDate(date: string): string {
+  return parseScheduleDate(date).toLocaleDateString('id-ID', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+export function getScheduleDateBadge(date: string): { day: string; month: string } {
+  const parsedDate = parseScheduleDate(date);
+  return {
+    day: String(parsedDate.getDate()),
+    month: parsedDate.toLocaleDateString('id-ID', { month: 'short' }).replace('.', ''),
+  };
+}
+
+export const picketCheckOutChecklist = [
+  { id: 'acAndProjectorOff', label: 'AC dan proyektor sudah mati' },
+  { id: 'whiteboardClean', label: 'Papan tulis sudah bersih' },
+  { id: 'chairsAndTablesTidy', label: 'Kursi dan meja sudah rapi' },
+  { id: 'lightsOff', label: 'Lampu sudah dimatikan' },
+  { id: 'windowsAndDoorsLocked', label: 'Jendela dan pintu sudah terkunci' },
+  { id: 'roomSweptAndClean', label: 'Ruangan sudah bersih dan disapu' },
+] as const;
+
+export type PicketChecklistItemId = (typeof picketCheckOutChecklist)[number]['id'];
+
+export type PicketCheckOutReport = {
+  activityLog: string;
+  checklist: Record<PicketChecklistItemId, boolean>;
+  technicalIssues: string;
+  suggestions: string;
+};
 
 export type HistoryFilter = {
   kind: 'Semua' | ScheduleKind;

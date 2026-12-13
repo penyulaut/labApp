@@ -4,9 +4,10 @@ import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { AppButton, Avatar, BrandHeader, DemoNotice, Page, Panel, SectionTitle, StatusPill } from '@/components/labassist-ui';
 import { colors, schedules } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
+import { getScheduleWeekday } from '@/domain/labassist';
 
 const todaySchedules = schedules.filter(
-  (item) => item.day === 'Senin' && item.people.includes('Aditya Nugraha'),
+  (item) => getScheduleWeekday(item.date) === 'Senin' && item.people.includes('Aditya Nugraha'),
 );
 
 export default function DashboardScreen() {
@@ -56,8 +57,8 @@ export default function DashboardScreen() {
             return (
               <View key={item.id} style={styles.scheduleItem}>
                 <View style={styles.timeColumn}>
-                  <Text style={styles.startTime}>{item.time.split(' – ')[0]}</Text>
-                  <Text style={styles.endTime}>{item.time.split(' – ')[1]}</Text>
+                  <Text style={styles.startTime}>{item.startTime}</Text>
+                  <Text style={styles.endTime}>{item.endTime}</Text>
                 </View>
                 <View style={styles.scheduleCopy}>
                   <View style={styles.titleLine}>
@@ -67,9 +68,7 @@ export default function DashboardScreen() {
                       tone={checkedIn ? 'green' : completed ? 'gray' : 'amber'}
                     />
                   </View>
-                  <Text style={styles.scheduleDetail}>
-                    {item.location} · {item.shift}
-                  </Text>
+                  <Text style={styles.scheduleDetail}>{item.location}</Text>
                   <Text style={styles.people}>{item.people}</Text>
                   {completed ? (
                     <Text style={styles.completed}>✓ Absensi selesai</Text>

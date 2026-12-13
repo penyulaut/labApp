@@ -59,8 +59,8 @@ Operasional harian asisten laboratorium—meliputi pembagian jadwal piket kebers
 * **FR-2.3 Papan Pengumuman Lab:** *Carousel* atau daftar pengumuman penting yang dipublikasikan oleh Koordinator Lab (misal: info rapat evaluasi, pemeliharaan perangkat lab).
 
 ### Modul 3: Manajemen Jadwal
-* **FR-3.1 Jadwal Piket:** Tampilan berbasis hari/minggu yang memuat daftar shift piket (misal: Shift Pagi 08.00–12.00, Shift Siang 12.00–16.00) beserta nama-nama asisten yang bertugas pada setiap shift.
-* **FR-3.2 Jadwal Mengajar (Praktikum):** Daftar mata kuliah praktikum lengkap dengan detail: Nama Mata Kuliah, Kelas, Hari, Jam Mulai–Selesai, Ruang Lab, Dosen Pengampu, dan Tim Asisten.
+* **FR-3.1 Jadwal Piket:** Koordinator memilih jenis **Piket** saat membuat atau mengelola jadwal laboratorium, lalu memilih tanggal, ruang laboratorium, dan asisten yang bertugas. Piket berlangsung penuh setiap hari dari pukul **07.30 sampai 17.00**; tidak ada pembagian shift. Hari diturunkan dari tanggal yang dipilih, sementara jam mulai dan selesai ditetapkan sistem.
+* **FR-3.2 Jadwal Mengajar (Praktikum):** Koordinator memilih jenis **Mengajar** saat membuat atau mengelola jadwal laboratorium, lalu mengisi nama mata kuliah/praktikum, kelas, tanggal, jam mulai dan jam selesai secara terpisah, ruang lab, dosen pengampu, tim asisten, dan semester. Hari diturunkan dari tanggal yang dipilih. Asisten melihat daftar jadwal praktikum beserta detail tersebut.
 * **FR-3.3 Tukar Jadwal (*Swap Shift*):**
   * Asisten memilih jadwal miliknya yang ingin ditukar dan memilih asisten pengganti.
   * Status pengajuan: `menunggu_pengganti` $\rightarrow$ `menunggu_admin` $\rightarrow$ `disetujui` / `ditolak`.
@@ -70,7 +70,14 @@ Operasional harian asisten laboratorium—meliputi pembagian jadwal piket kebers
 * **FR-4.1 Absen Piket (Check-in & Check-out):**
   * **Aturan Kamera:** Aplikasi wajib membuka modul kamera langsung (*in-app camera*) dan memblokir pemilihan gambar dari galeri.
   * **Check-in:** Mengambil foto *selfie* di area laboratorium. Server mencatat waktu masuk berdasarkan jam server (`NOW()`) untuk menentukan status *Tepat Waktu* atau *Terlambat* (jika melewati batas toleransi, misal 15 menit).
-  * **Check-out:** Mengambil foto *selfie* saat selesai shift dan wajib mengisi **Log Kegiatan Piket** (teks minimal 10 karakter, misal: *"Merapikan kabel LAN dan mengecek kondisi PC 1–25"*).
+  * **Check-out:** Mengambil foto *selfie* saat selesai piket, wajib mengisi **Log Kegiatan Piket** (teks minimal 10 karakter, misal: *"Merapikan kabel LAN dan mengecek kondisi PC 1–25"*), dan menampilkan checklist kondisi ruang lab:
+    * AC dan proyektor sudah mati.
+    * Papan tulis sudah bersih.
+    * Kursi dan meja sudah rapi.
+    * Lampu sudah dimatikan.
+    * Jendela dan pintu sudah terkunci.
+    * Ruangan sudah bersih dan disapu.
+  * Setiap item checklist dapat dicentang secara independen. Asisten juga dapat mengisi **Catatan Kendala Teknis atau Alat di Lab** dan **Catatan Saran untuk ke Depannya**; kedua catatan bersifat opsional.
 * **FR-4.2 Absen Mengajar & Berita Acara Praktikum (BAP):**
   * **Check-in:** Foto dokumentasi sebelum/saat kelas praktikum dimulai.
   * **Check-out & Input BAP:** Foto dokumentasi akhir sesi disertai form wajib: Pertemuan ke-, Materi Praktikum yang Disampaikan, Jumlah Mahasiswa Hadir, dan Catatan Kendala Alat (jika ada).
@@ -122,11 +129,11 @@ Berikut adalah entitas utama yang disimpan di MySQL:
 
 1. **`users`**: `id`, `nim` (UNIQUE), `name`, `email` (UNIQUE), `password_hash`, `phone`, `division`, `role` (`'aslab'`, `'admin'`), `status` (`'pending'`, `'active'`, `'inactive'`), `fcm_token`, `created_at`, `updated_at`.
 2. **`announcements`**: `id`, `title`, `content`, `created_by` (FK $\rightarrow$ `users.id`), `is_active`, `created_at`.
-3. **`picket_shifts`**: `id`, `name` (misal: Shift Pagi), `start_time`, `end_time`, `tolerance_minutes`.
-4. **`picket_schedules`**: `id`, `user_id` (FK $\rightarrow$ `users.id`), `shift_id` (FK $\rightarrow$ `picket_shifts.id`), `schedule_date` (DATE), `status` (`'scheduled'`, `'completed'`, `'missed'`, `'excused'`).
-5. **`teaching_schedules`**: `id`, `course_name`, `class_name`, `room_name`, `lecturer_name`, `day_of_week`, `start_time`, `end_time`, `semester`.
+3. **`picket_schedules`**: `id`, `schedule_date` (DATE), `start_time` (TIME, default `07:30:00`), `end_time` (TIME, default `17:00:00`), `room_name`, `status` (`'scheduled'`, `'completed'`, `'missed'`, `'excused'`).
+4. **`picket_schedule_assignments`**: `id`, `picket_schedule_id` (FK), `user_id` (FK $\rightarrow$ `users.id`). *(Relasi Many-to-Many untuk beberapa asisten pada satu jadwal piket.)*
+5. **`teaching_schedules`**: `id`, `course_name`, `class_name`, `room_name`, `lecturer_name`, `schedule_date` (DATE), `start_time`, `end_time`, `semester`.
 6. **`teaching_assignments`**: `id`, `teaching_schedule_id` (FK), `user_id` (FK $\rightarrow$ `users.id`). *(Relasi Many-to-Many karena 1 kelas praktikum bisa diampu 2–3 asisten).*
-7. **`picket_attendances`**: `id`, `picket_schedule_id` (FK), `user_id` (FK), `check_in_time` (DATETIME), `check_in_photo_url`, `check_out_time` (DATETIME, NULL), `check_out_photo_url`, `activity_log` (TEXT), `status` (`'on_time'`, `'late'`).
+7. **`picket_attendances`**: `id`, `picket_schedule_id` (FK), `user_id` (FK), `check_in_time` (DATETIME), `check_in_photo_url`, `check_out_time` (DATETIME, NULL), `check_out_photo_url`, `activity_log` (TEXT), `closing_checklist` (JSON), `technical_issue_notes` (TEXT, NULL), `future_suggestions` (TEXT, NULL), `status` (`'on_time'`, `'late'`).
 8. **`teaching_attendances`**: `id`, `teaching_schedule_id` (FK), `user_id` (FK), `session_date` (DATE), `meeting_number` (INT), `check_in_time`, `check_in_photo_url`, `check_out_time`, `check_out_photo_url`, `topic_taught` (TEXT), `students_present` (INT), `lab_notes` (TEXT), `status` (`'on_time'`, `'late'`).
 9. **`shift_swaps`**: `id`, `requester_id` (FK), `substitute_id` (FK), `schedule_type` (`'picket'`, `'teaching'`), `schedule_id`, `reason`, `status` (`'pending_substitute'`, `'pending_admin'`, `'approved'`, `'rejected'`), `created_at`.
 10. **`leave_requests`**: `id`, `user_id` (FK), `schedule_type` (`'picket'`, `'teaching'`), `schedule_id`, `leave_type` (`'sick'`, `'academic'`, `'other'`), `reason`, `proof_photo_url`, `status` (`'pending'`, `'approved'`, `'rejected'`), `reviewed_by` (FK), `created_at`.
@@ -166,7 +173,7 @@ RootNavigator
 3. Asisten mengambil foto $\rightarrow$ muncul layar pratinjau (*Retake* / *Gunakan Foto*).
 4. Foto dikompresi otomatis di perangkat dan dikirim ke endpoint `POST /api/attendances/picket/check-in` (atau `/teaching/check-in`).
 5. Server menyimpan foto, mencatat timestamp server, dan mengembalikan status kehadiran.
-6. Saat jam pulang/selesai praktikum, tombol berubah menjadi **"Absen Keluar"**. Asisten mengambil foto kedua dan mengisi **Log Kegiatan** (untuk piket) atau **Berita Acara Praktikum** (untuk mengajar) sebelum menekan tombol **Selesai**.
+6. Saat jam pulang/selesai praktikum, tombol berubah menjadi **"Absen Keluar"**. Asisten mengambil foto kedua dan mengisi **Log Kegiatan**, checklist kondisi ruang lab, serta catatan kendala teknis/alat dan saran (keduanya opsional) untuk piket, atau **Berita Acara Praktikum** untuk mengajar, sebelum menekan tombol **Selesai**.
 
 ### B. Penanganan Kasus Khusus (Edge Cases)
 * **Koneksi Internet Terputus Saat Upload Foto:** Aplikasi menampilkan pesan error yang jelas dan menahan foto sementara di state lokal dengan tombol **"Coba Kirim Ulang"** agar asisten tidak perlu mengulang dari awal.
