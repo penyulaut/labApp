@@ -1,0 +1,37 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import request from 'supertest';
+import app from '../src/app.js';
+import { validateBody, validateScheduleTime, picketCheckOutSchema } from '../src/validation.js';
+
+test('health endpoint reports API and timezone status without database access', async () => {
+  const response = await request(app).get('/api/health');
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body.data, { status: 'ok', timezone: 'Asia/Jakarta' });
+});
+
+test('picket report requires the complete boolean checklist and a meaningful log', () => {
+  const valid = {
+    activityLog: 'Membersihkan area komputer dan merapikan kabel jaringan.',
+    closingChecklist: {
+      ac_projector_off: false,
+      whiteboard_clean: true,
+      chairs_tables_neat: true,
+      lights_off: true,
+      windows_doors_locked: false,
+      room_swept: true,
+    },
+  };
+  assert.equal(validateBody(picketCheckOutSchema, valid).closingChecklist.ac_projector_off, false);
+  assert.throws(() => validateBody(picketCheckOutSchema, {
+    ...valid,
+    closingChecklist: { ...valid.closingChecklist, lights_off: 'yes' },
+  }));
+  assert.throws(() => validateBody(picketCheckOutSchema, { ...valid, activityLog: 'short' }));
+});
+
+test('teaching schedules reject invalid time ranges', () => {
+  assert.throws(() => validateScheduleTime('13:00', '13:00'));
+  assert.throws(() => validateScheduleTime('15:00', '14:00'));
+  assert.doesNotThrow(() => validateScheduleTime('13:00', '15:30'));
+});

@@ -1,0 +1,961 @@
+import { Router } from 'express';
+import multer from 'multer';
+import bcrypt from 'bcryptjs';
+import nodemailer from 'nodemailer';
+import { z } from 'zod';
+import { execute, inTransaction, query } from './db.js';
+import { asyncRoute, HttpError } from './errors.js';
+import { authenticate, requireAdmin } from './middleware.js';
+import { createOpaqueToken, hashToken, signAccessToken } from './security.js';
+import { readPrivatePhoto, removePrivatePhoto, savePhoto } from './storage.js';
+import {
+  dateSchema, idSchema, picketCheckOutSchema, registerSchema, teachingCheckOutSchema,
+  timeSchema, validateBody, validateScheduleTime,
+} from './validation.js';
+
+export const apiRouter = Router();
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 500 * 1024, files: 1 },
+  fileFilter(_req, file, callback) {
+    if (['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) return callback(null, true);
+    return callback(new HttpError(400, 'Format foto harus JPEG, PNG, atau WebP.', 'INVALID_IMAGE'));
+  },
+});
+const scheduleTypeMap = {
+  picket: { assignments: 'picket_schedule_assignments', schedules: 'picket_schedules', scheduleId: 'picket_schedule_id', attendance: 'picket_attendances' },
+  teaching: { assignments: 'teaching_assignments', schedules: 'teaching_schedules', scheduleId: 'teaching_schedule_id', attendance: 'teaching_attendances' },
+};
+const json = (res, data, status = 200) => res.status(status).json({ data });
+const userPublic = (user) => ({
+  id: Number(user.id),
+  nim: user.nim,
+  name: user.name,
+  email: user.email,
+  phone: user.phone,
+  division: user.division,
+  role: user.role,
+  status: user.status,
+  createdAt: user.created_at,
+});
+const minLength = (length, label) => z.string().trim().min(length, `${label} minimal ${length} karakter.`);
+
+async function createSession(user) {
+  const accessToken = signAccessToken(user);
+  const refreshToken = createOpaqueToken();
+  const expiresAt = new Date(Date.now() + Number(process.env.REFRESH_TOKEN_DAYS || 30) * 86400000);
+  await query(
+    `INSERT INTO user_tokens (user_id, token_hash, token_type, expires_at) VALUES (?, ?, 'refresh', ?)`,
+    [user.id, hashToken(refreshToken), expiresAt],
+  );
+  return { accessToken, refreshToken, user: userPublic(user) };
+}
+
+function mapSchedule(row) {
+  return {
+    id: String(row.id),
+    assignmentId: String(row.assignment_id),
+    kind: row.kind,
+    title: row.title,
+    date: row.schedule_date,
+    startTime: row.start_time,
+    endTime: row.end_time,
+    location: row.room_name,
+    className: row.class_name,
+    lecturer: row.lecturer_name,
+    semester: row.semester,
+    people: row.people || '',
+    status: row.assignment_status,
+    sessionStatus: row.session_status,
+    arrivalStatus: row.arrival_status,
+  };
+}
+
+async function getScheduleForUser(type, scheduleId, userId) {
+  const tables = scheduleTypeMap[type];
+  if (!tables) throw new HttpError(400, 'Jenis jadwal tidak valid.', 'INVALID_SCHEDULE_TYPE');
+  const rows = await query(
+    `SELECT s.id, s.schedule_date, s.start_time, s.end_time, a.status AS assignment_status
+     FROM ${tables.schedules} s
+     JOIN ${tables.assignments} a ON a.${tables.scheduleId} = s.id
+     WHERE s.id = ? AND a.user_id = ? AND a.status = 'scheduled' AND s.deleted_at IS NULL
+     LIMIT 1`,
+    [scheduleId, userId],
+  );
+  if (!rows[0]) throw new HttpError(404, 'Jadwal tidak ditemukan atau bukan penugasan Anda.', 'SCHEDULE_NOT_FOUND');
+  return rows[0];
+}
+
+async function getTolerance(settingKey) {
+  const rows = await query('SELECT setting_value FROM app_settings WHERE setting_key = ?', [settingKey]);
+  return Number(rows[0]?.setting_value ?? 15);
+}
+
+async function validateCheckInWindow(schedule, settingKey) {
+  const earlyWindow = await getTolerance('early_checkin_window_minutes');
+  const current = await query(
+    `SELECT CURRENT_TIMESTAMP AS server_now,
+      FLOOR(EXTRACT(EPOCH FROM ((?::date + ?::time) - CURRENT_TIMESTAMP)) / 60)::integer AS minutes_until_start,
+      FLOOR(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - (?::date + ?::time))) / 60)::integer AS minutes_after_end`,
+    [schedule.schedule_date, schedule.start_time, schedule.schedule_date, schedule.end_time],
+  );
+  if (!current[0]) throw new HttpError(503, 'Waktu server tidak tersedia.', 'SERVER_TIME_UNAVAILABLE');
+  if (Number(current[0].minutes_until_start) > earlyWindow) {
+    throw new HttpError(400, `Absensi baru dapat dilakukan ${earlyWindow} menit sebelum jadwal dimulai.`, 'CHECK_IN_TOO_EARLY');
+  }
+  if (Number(current[0].minutes_after_end) > 0) {
+    throw new HttpError(400, 'Rentang waktu absensi untuk jadwal ini telah berakhir.', 'CHECK_IN_WINDOW_CLOSED');
+  }
+  const tolerance = await getTolerance(settingKey);
+  const late = await query(
+    `SELECT FLOOR(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - (?::date + ?::time))) / 60)::integer > ? AS is_late`,
+    [schedule.schedule_date, schedule.start_time, tolerance],
+  );
+  return { serverNow: current[0].server_now, arrivalStatus: late[0].is_late ? 'late' : 'on_time' };
+}
+
+async function makeScheduleQuery(userId, admin, type, filters) {
+  const tables = scheduleTypeMap[type];
+  const assignmentJoin = admin
+    ? `JOIN ${tables.assignments} mine ON mine.${tables.scheduleId} = s.id`
+    : `JOIN ${tables.assignments} mine ON mine.${tables.scheduleId} = s.id AND mine.user_id = ?`;
+  const params = admin ? [] : [userId];
+  let dateFilter = '';
+  if (filters.startDate) {
+    dateFilter += ' AND s.schedule_date >= ?';
+    params.push(filters.startDate);
+  }
+  if (filters.endDate) {
+    dateFilter += ' AND s.schedule_date <= ?';
+    params.push(filters.endDate);
+  }
+  const tableName = tables.schedules;
+  const assignmentName = tables.assignments;
+  const assignmentSchedule = tables.scheduleId;
+  const titleExpr = type === 'picket' ? "'Piket Laboratorium'" : 's.course_name';
+  const classExpr = type === 'picket' ? 'NULL' : 's.class_name';
+  const lecturerExpr = type === 'picket' ? 'NULL' : 's.lecturer_name';
+  const semesterExpr = type === 'picket' ? 'NULL' : 's.semester';
+  const queryText = `
+    SELECT s.id, mine.id AS assignment_id, '${type}' AS kind, ${titleExpr} AS title,
+      ${classExpr} AS class_name, ${lecturerExpr} AS lecturer_name, ${semesterExpr} AS semester,
+      s.schedule_date::text AS schedule_date,
+      TO_CHAR(s.start_time, 'HH24:MI') AS start_time, TO_CHAR(s.end_time, 'HH24:MI') AS end_time,
+      s.room_name,
+      STRING_AGG(DISTINCT members.name, ', ' ORDER BY members.name) AS people,
+      mine.status AS assignment_status, a.session_status, a.arrival_status
+    FROM ${tableName} s
+    ${assignmentJoin}
+    JOIN ${assignmentName} all_assignments ON all_assignments.${assignmentSchedule} = s.id
+    JOIN users members ON members.id = all_assignments.user_id AND members.deleted_at IS NULL
+    LEFT JOIN ${tables.attendance} a ON a.${assignmentSchedule} = s.id AND a.user_id = mine.user_id
+    WHERE s.deleted_at IS NULL ${dateFilter}
+    GROUP BY s.id, mine.id, mine.status, a.session_status, a.arrival_status
+    ORDER BY s.schedule_date, s.start_time`;
+  return (await query(queryText, params)).map(mapSchedule);
+}
+
+apiRouter.get('/health', (_req, res) => json(res, { status: 'ok', timezone: 'Asia/Jakarta' }));
+
+apiRouter.post('/auth/register', asyncRoute(async (req, res) => {
+  const input = validateBody(registerSchema, req.body);
+  const passwordHash = await bcrypt.hash(input.password, 12);
+  const result = await query(
+    `INSERT INTO users (nim, name, email, password_hash, phone, division, role, status)
+     VALUES (?, ?, ?, ?, ?, ?, 'aslab', 'pending') RETURNING id`,
+    [input.nim, input.name, input.email, passwordHash, input.phone, input.division],
+  );
+  json(res, { id: Number(result[0].id), status: 'pending', message: 'Pendaftaran diterima dan menunggu verifikasi admin.' }, 201);
+}));
+
+apiRouter.post('/auth/login', asyncRoute(async (req, res) => {
+  const input = validateBody(z.object({
+    identity: z.string().trim().min(1).max(254),
+    password: z.string().min(1).max(72),
+  }), req.body);
+  const rows = await query(
+    `SELECT id, nim, name, email, phone, division, role, status, password_hash, created_at, auth_version
+     FROM users WHERE (nim = ? OR email = ?) AND deleted_at IS NULL LIMIT 1`,
+    [input.identity, input.identity.toLowerCase()],
+  );
+  if (!rows[0] || !(await bcrypt.compare(input.password, rows[0].password_hash))) {
+    throw new HttpError(401, 'NIM/email atau password tidak sesuai.', 'INVALID_CREDENTIALS');
+  }
+  if (rows[0].status !== 'active') {
+    const message = rows[0].status === 'pending'
+      ? 'Akun masih menunggu persetujuan Koordinator Lab.'
+      : 'Akun sedang tidak aktif. Hubungi Koordinator Lab.';
+    throw new HttpError(403, message, 'ACCOUNT_NOT_ACTIVE');
+  }
+  json(res, await createSession(rows[0]));
+}));
+
+apiRouter.post('/auth/refresh', asyncRoute(async (req, res) => {
+  const input = validateBody(z.object({ refreshToken: z.string().min(40).max(200) }), req.body);
+  const nextRefreshToken = createOpaqueToken();
+  const session = await inTransaction(async (connection) => {
+    const [tokens] = await connection.execute(
+      `SELECT t.id AS token_id, t.user_id, u.nim, u.name, u.email, u.phone, u.division,
+        u.role, u.status, u.created_at, u.auth_version
+       FROM user_tokens t JOIN users u ON u.id = t.user_id
+        WHERE t.token_hash = ? AND t.token_type = 'refresh' AND t.revoked_at IS NULL
+         AND t.expires_at > NOW() AND u.status = 'active' AND u.deleted_at IS NULL
+       FOR UPDATE`,
+      [hashToken(input.refreshToken)],
+    );
+    if (!tokens[0]) throw new HttpError(401, 'Sesi telah berakhir. Silakan masuk kembali.', 'REFRESH_TOKEN_INVALID');
+    await connection.execute(`UPDATE user_tokens SET revoked_at = NOW() WHERE id = ?`, [tokens[0].token_id]);
+    const expiresAt = new Date(Date.now() + Number(process.env.REFRESH_TOKEN_DAYS || 30) * 86400000);
+    await connection.execute(
+      `INSERT INTO user_tokens (user_id, token_hash, token_type, expires_at) VALUES (?, ?, 'refresh', ?)`,
+      [tokens[0].user_id, hashToken(nextRefreshToken), expiresAt],
+    );
+    return { accessToken: signAccessToken(tokens[0]), refreshToken: nextRefreshToken, user: userPublic(tokens[0]) };
+  });
+  json(res, session);
+}));
+
+apiRouter.post('/auth/logout', authenticate, asyncRoute(async (req, res) => {
+  const input = validateBody(z.object({ refreshToken: z.string().min(40).max(200) }), req.body);
+  await query(
+    `UPDATE user_tokens SET revoked_at = NOW()
+     WHERE user_id = ? AND token_hash = ? AND token_type = 'refresh' AND revoked_at IS NULL`,
+    [req.user.id, hashToken(input.refreshToken)],
+  );
+  json(res, { message: 'Anda telah keluar.' });
+}));
+
+apiRouter.post('/auth/forgot-password', asyncRoute(async (req, res) => {
+  const { email } = validateBody(z.object({ email: z.string().trim().email().transform((value) => value.toLowerCase()) }), req.body);
+  if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASSWORD) {
+    throw new HttpError(503, 'Layanan email belum dikonfigurasi oleh administrator.', 'EMAIL_NOT_CONFIGURED');
+  }
+  const users = await query(`SELECT id, name, email FROM users WHERE email = ? AND status = 'active' AND deleted_at IS NULL`, [email]);
+  if (users[0]) {
+    const token = createOpaqueToken();
+    const minutes = Number(process.env.PASSWORD_RESET_MINUTES || 15);
+    await inTransaction(async (connection) => {
+      await connection.execute(
+        `UPDATE user_tokens SET revoked_at = NOW() WHERE user_id = ? AND token_type = 'password_reset' AND revoked_at IS NULL`,
+        [users[0].id],
+      );
+      await connection.execute(
+        `INSERT INTO user_tokens (user_id, token_hash, token_type, expires_at)
+         VALUES (?, ?, 'password_reset', CURRENT_TIMESTAMP + (? * INTERVAL '1 minute'))`,
+        [users[0].id, hashToken(token), minutes],
+      );
+    });
+    const transport = nodemailer.createTransport({
+      host: process.env.SMTP_HOST,
+      port: Number(process.env.SMTP_PORT || 587),
+      secure: Number(process.env.SMTP_PORT || 587) === 465,
+      auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD },
+    });
+    try {
+      await transport.sendMail({
+        from: process.env.SMTP_FROM || process.env.SMTP_USER,
+        to: users[0].email,
+        subject: 'Reset password LabAssist',
+        text: `Halo ${users[0].name}, gunakan kode reset berikut dalam ${minutes} menit: ${token}`,
+      });
+    } catch (error) {
+      console.error('Password reset email delivery failed:', error.message);
+      throw new HttpError(503, 'Email reset gagal dikirim. Coba lagi nanti.', 'EMAIL_DELIVERY_FAILED');
+    }
+  }
+  json(res, { message: 'Jika alamat email terdaftar, instruksi reset password akan dikirim.' }, 202);
+}));
+
+apiRouter.post('/auth/reset-password', asyncRoute(async (req, res) => {
+  const input = validateBody(z.object({
+    token: z.string().min(40).max(200),
+    password: z.string().min(8).max(72),
+  }), req.body);
+  const passwordHash = await bcrypt.hash(input.password, 12);
+  const changed = await inTransaction(async (connection) => {
+    const [tokens] = await connection.execute(
+      `SELECT id, user_id FROM user_tokens WHERE token_hash = ? AND token_type = 'password_reset'
+       AND revoked_at IS NULL AND expires_at > NOW() FOR UPDATE`,
+      [hashToken(input.token)],
+    );
+    if (!tokens[0]) throw new HttpError(400, 'Kode reset tidak valid atau sudah kedaluwarsa.', 'RESET_TOKEN_INVALID');
+    await connection.execute(    `UPDATE users SET password_hash = ?, auth_version = auth_version + 1 WHERE id = ?`, [passwordHash, tokens[0].user_id]);
+    await connection.execute(`UPDATE user_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL`, [tokens[0].user_id]);
+    return true;
+  });
+  json(res, { changed });
+}));
+
+apiRouter.use(authenticate);
+
+apiRouter.get('/me', asyncRoute(async (req, res) => json(res, userPublic(req.user))));
+
+apiRouter.patch('/me/password', asyncRoute(async (req, res) => {
+  const input = validateBody(z.object({
+    currentPassword: z.string().min(1).max(72),
+    newPassword: z.string().min(8).max(72),
+  }), req.body);
+  const rows = await query(`SELECT password_hash FROM users WHERE id = ?`, [req.user.id]);
+  if (!rows[0] || !(await bcrypt.compare(input.currentPassword, rows[0].password_hash))) {
+    throw new HttpError(400, 'Password saat ini tidak sesuai.', 'CURRENT_PASSWORD_INVALID');
+  }
+  await query(`UPDATE users SET password_hash = ?, auth_version = auth_version + 1 WHERE id = ?`, [await bcrypt.hash(input.newPassword, 12), req.user.id]);
+  await query(`UPDATE user_tokens SET revoked_at = NOW() WHERE user_id = ? AND token_type = 'refresh' AND revoked_at IS NULL`, [req.user.id]);
+  json(res, { message: 'Password berhasil diubah. Silakan masuk kembali.' });
+}));
+
+apiRouter.get('/dashboard', asyncRoute(async (req, res) => {
+  const [picket, teaching, announcements] = await Promise.all([
+    makeScheduleQuery(req.user.id, req.user.role === 'admin', 'picket', { startDate: '2000-01-01', endDate: '2099-12-31' }),
+    makeScheduleQuery(req.user.id, req.user.role === 'admin', 'teaching', { startDate: '2000-01-01', endDate: '2099-12-31' }),
+    query(`SELECT a.id, a.title, a.content, a.created_at, u.name AS author_name, u.role AS author_role
+      FROM announcements a JOIN users u ON u.id = a.created_by
+      WHERE a.is_active = TRUE ORDER BY a.created_at DESC LIMIT 10`),
+  ]);
+  const todayRows = await query(`SELECT CURRENT_DATE::text AS today`);
+  const today = todayRows[0].today;
+  const currentSchedules = [...picket, ...teaching].filter((item) => item.date === today);
+  const attendanceRows = await query(
+    `SELECT COUNT(*) FILTER (WHERE kind = 'teaching' AND session_status = 'completed') AS teaching_sessions,
+       COUNT(*) FILTER (WHERE arrival_status = 'late') AS late_count
+     FROM (SELECT 'picket' AS kind, session_status, arrival_status, check_in_time FROM picket_attendances
+       WHERE user_id = ? AND check_in_time >= DATE_TRUNC('month', CURRENT_DATE)
+       UNION ALL SELECT 'teaching' AS kind, session_status, arrival_status, check_in_time FROM teaching_attendances
+       WHERE user_id = ? AND check_in_time >= DATE_TRUNC('month', CURRENT_DATE)) all_attendance`,
+    [req.user.id, req.user.id],
+  );
+  const assignmentRows = await query(
+    `SELECT COUNT(*) AS total_assignments,
+       COUNT(*) FILTER (WHERE status = 'completed') AS completed_assignments
+     FROM (
+       SELECT a.status, s.schedule_date FROM picket_schedule_assignments a
+       JOIN picket_schedules s ON s.id = a.picket_schedule_id
+       WHERE a.user_id = ? AND s.deleted_at IS NULL
+       UNION ALL
+       SELECT a.status, s.schedule_date FROM teaching_assignments a
+       JOIN teaching_schedules s ON s.id = a.teaching_schedule_id
+       WHERE a.user_id = ? AND s.deleted_at IS NULL
+     ) all_assignments
+     WHERE status != 'excused' AND schedule_date >= DATE_TRUNC('month', CURRENT_DATE)::date
+       AND schedule_date <= CURRENT_DATE`,
+    [req.user.id, req.user.id],
+  );
+  const hoursRows = await query(
+    `SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (check_out_time - check_in_time)) / 60), 0) AS minutes
+     FROM picket_attendances
+     WHERE user_id = ? AND session_status = 'completed'
+       AND check_in_time >= DATE_TRUNC('month', CURRENT_DATE)`,
+    [req.user.id],
+  );
+  json(res, {
+    today,
+    schedules: currentSchedules,
+    stats: {
+      picketHours: Math.round(Number(hoursRows[0].minutes) / 60 * 10) / 10,
+      teachingSessions: Number(attendanceRows[0].teaching_sessions || 0),
+      lateCount: Number(attendanceRows[0].late_count || 0),
+      attendancePercent: assignmentRows[0].total_assignments
+        ? Math.round(Number(assignmentRows[0].completed_assignments || 0) / Number(assignmentRows[0].total_assignments) * 100)
+        : 0,
+    },
+    announcements: announcements.map((item) => ({
+      id: String(item.id),
+      title: item.title,
+      content: item.content,
+      createdAt: item.created_at,
+      author: item.author_name,
+      role: item.author_role,
+    })),
+  });
+}));
+
+apiRouter.get('/schedules', asyncRoute(async (req, res) => {
+  const input = validateBody(z.object({
+    kind: z.enum(['picket', 'teaching']).optional(),
+    startDate: dateSchema.optional(),
+    endDate: dateSchema.optional(),
+  }), req.query);
+  const filters = { startDate: input.startDate, endDate: input.endDate };
+  if (filters.startDate && filters.endDate && filters.startDate > filters.endDate) {
+    throw new HttpError(400, 'Tanggal awal harus sebelum tanggal akhir.', 'INVALID_DATE_RANGE');
+  }
+  const types = input.kind ? [input.kind] : ['picket', 'teaching'];
+  const results = await Promise.all(types.map((type) => makeScheduleQuery(
+    req.user.id,
+    req.user.role === 'admin',
+    type,
+    filters,
+  )));
+  json(res, results.flat().sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`)));
+}));
+
+apiRouter.post('/schedules', requireAdmin, asyncRoute(async (req, res) => {
+  const base = {
+    kind: z.enum(['picket', 'teaching']),
+    date: dateSchema,
+    roomName: z.string().trim().min(2).max(120),
+    assistantIds: z.array(idSchema).min(1).max(30),
+  };
+  const raw = validateBody(z.discriminatedUnion('kind', [
+    z.object({ ...base, kind: z.literal('picket') }),
+    z.object({
+      ...base,
+      kind: z.literal('teaching'),
+      courseName: z.string().trim().min(2).max(180),
+      className: z.string().trim().min(1).max(80),
+      startTime: timeSchema,
+      endTime: timeSchema,
+      lecturerName: z.string().trim().min(2).max(150),
+      semester: z.string().trim().min(2).max(80),
+    }),
+  ]), req.body);
+  if (new Set(raw.assistantIds).size !== raw.assistantIds.length) {
+    throw new HttpError(400, 'Asisten tidak boleh dipilih lebih dari sekali.', 'DUPLICATE_ASSISTANT');
+  }
+  if (raw.kind === 'teaching') validateScheduleTime(raw.startTime, raw.endTime);
+  const id = await inTransaction(async (connection) => {
+    const placeholders = raw.assistantIds.map(() => '?').join(',');
+    const [users] = await connection.execute(
+      `SELECT id FROM users WHERE id IN (${placeholders}) AND role = 'aslab' AND status = 'active' AND deleted_at IS NULL`,
+      raw.assistantIds,
+    );
+    if (users.length !== raw.assistantIds.length) throw new HttpError(400, 'Satu atau lebih asisten tidak aktif.', 'INVALID_ASSISTANT');
+    let result;
+    if (raw.kind === 'picket') {
+      [, result] = await connection.execute(
+        `INSERT INTO picket_schedules (schedule_date, start_time, end_time, room_name)
+         VALUES (?, '07:30:00', '17:00:00', ?) RETURNING id`,
+        [raw.date, raw.roomName],
+      );
+      for (const assistantId of raw.assistantIds) {
+        await connection.execute(`INSERT INTO picket_schedule_assignments (picket_schedule_id, user_id) VALUES (?, ?)`, [result.insertId, assistantId]);
+      }
+    } else {
+      [, result] = await connection.execute(
+        `INSERT INTO teaching_schedules
+          (course_name, class_name, room_name, lecturer_name, schedule_date, start_time, end_time, semester)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [raw.courseName, raw.className, raw.roomName, raw.lecturerName, raw.date, raw.startTime, raw.endTime, raw.semester],
+      );
+      for (const assistantId of raw.assistantIds) {
+        await connection.execute(`INSERT INTO teaching_assignments (teaching_schedule_id, user_id) VALUES (?, ?)`, [result.insertId, assistantId]);
+      }
+    }
+    return result.insertId;
+  });
+  json(res, { id: String(id), message: 'Jadwal berhasil dibuat.' }, 201);
+}));
+
+apiRouter.delete('/schedules/:kind/:id', requireAdmin, asyncRoute(async (req, res) => {
+  const kind = z.enum(['picket', 'teaching']).parse(req.params.kind);
+  const id = idSchema.parse(req.params.id);
+  const [, result] = await execute(`UPDATE ${scheduleTypeMap[kind].schedules} SET deleted_at = NOW() WHERE id = ? AND deleted_at IS NULL`, [id]);
+  if (!result.affectedRows) throw new HttpError(404, 'Jadwal tidak ditemukan.', 'SCHEDULE_NOT_FOUND');
+  json(res, { message: 'Jadwal diarsipkan.' });
+}));
+
+apiRouter.get('/announcements', asyncRoute(async (_req, res) => {
+  const rows = await query(`SELECT a.id, a.title, a.content, a.created_at, u.name AS author, u.role
+    FROM announcements a JOIN users u ON u.id = a.created_by
+    WHERE a.is_active = TRUE ORDER BY a.created_at DESC`);
+  json(res, rows.map((row) => ({ id: String(row.id), title: row.title, content: row.content, createdAt: row.created_at, author: row.author, role: row.role })));
+}));
+
+apiRouter.post('/announcements', requireAdmin, asyncRoute(async (req, res) => {
+  const input = validateBody(z.object({
+    title: z.string().trim().min(3).max(180),
+    content: z.string().trim().min(5).max(10000),
+  }), req.body);
+  const rows = await query(`INSERT INTO announcements (title, content, created_by) VALUES (?, ?, ?) RETURNING id`, [input.title, input.content, req.user.id]);
+  json(res, { id: String(rows[0].id), ...input }, 201);
+}));
+
+apiRouter.delete('/announcements/:id', requireAdmin, asyncRoute(async (req, res) => {
+  const [, result] = await execute(`UPDATE announcements SET is_active = FALSE WHERE id = ? AND is_active = TRUE`, [idSchema.parse(req.params.id)]);
+  if (!result.affectedRows) throw new HttpError(404, 'Pengumuman tidak ditemukan.', 'ANNOUNCEMENT_NOT_FOUND');
+  json(res, { message: 'Pengumuman diarsipkan.' });
+}));
+
+apiRouter.get('/users/assistants', asyncRoute(async (_req, res) => {
+  const rows = await query(`SELECT id, nim, name, division FROM users
+    WHERE role = 'aslab' AND status = 'active' AND deleted_at IS NULL ORDER BY name`);
+  json(res, rows.map((row) => ({ id: Number(row.id), nim: row.nim, name: row.name, division: row.division })));
+}));
+
+apiRouter.post('/attendances/:kind/check-in', upload.single('photo'), asyncRoute(async (req, res) => {
+  const kind = z.enum(['picket', 'teaching']).parse(req.params.kind);
+  const scheduleId = idSchema.parse(req.body.scheduleId);
+  if (!req.file) throw new HttpError(400, 'Foto check-in dari kamera wajib disertakan.', 'PHOTO_REQUIRED');
+  const schedule = await getScheduleForUser(kind, scheduleId, req.user.id);
+  const attendanceTable = scheduleTypeMap[kind].attendance;
+  const scheduleColumn = scheduleTypeMap[kind].scheduleId;
+  const prior = await query(`SELECT * FROM ${attendanceTable} WHERE ${scheduleColumn} = ? AND user_id = ?`, [scheduleId, req.user.id]);
+  if (prior[0]) {
+    if (prior[0].session_status === 'in_progress' || prior[0].session_status === 'completed') {
+      return json(res, { id: String(prior[0].id), sessionStatus: prior[0].session_status, arrivalStatus: prior[0].arrival_status, idempotent: true });
+    }
+    throw new HttpError(409, 'Absensi untuk jadwal ini sudah tercatat.', 'ATTENDANCE_EXISTS');
+  }
+  const { arrivalStatus } = await validateCheckInWindow(schedule, kind === 'picket' ? 'picket_tolerance_minutes' : 'teaching_tolerance_minutes');
+  const photoPath = await savePhoto(req.file, 'attendance');
+  try {
+    const result = await query(
+      `INSERT INTO ${attendanceTable} (${scheduleColumn}, user_id, ${kind === 'teaching' ? 'session_date, ' : ''}check_in_time, check_in_photo_url, arrival_status, session_status)
+       VALUES (?, ?, ${kind === 'teaching' ? '?, ' : ''}NOW(), ?, ?, 'in_progress') RETURNING id`,
+      kind === 'teaching'
+        ? [scheduleId, req.user.id, schedule.schedule_date, photoPath, arrivalStatus]
+        : [scheduleId, req.user.id, photoPath, arrivalStatus],
+    );
+    json(res, { id: String(result[0].id), sessionStatus: 'in_progress', arrivalStatus }, 201);
+  } catch (error) {
+    await removePrivatePhoto(photoPath);
+    if (error.code === '23505') {
+      const current = await query(`SELECT id, session_status, arrival_status FROM ${attendanceTable} WHERE ${scheduleColumn} = ? AND user_id = ?`, [scheduleId, req.user.id]);
+      if (current[0]) return json(res, { id: String(current[0].id), sessionStatus: current[0].session_status, arrivalStatus: current[0].arrival_status, idempotent: true });
+    }
+    throw error;
+  }
+}));
+
+apiRouter.post('/attendances/:kind/check-out', upload.single('photo'), asyncRoute(async (req, res) => {
+  const kind = z.enum(['picket', 'teaching']).parse(req.params.kind);
+  const scheduleId = idSchema.parse(req.body.scheduleId);
+  if (!req.file) throw new HttpError(400, 'Foto check-out dari kamera wajib disertakan.', 'PHOTO_REQUIRED');
+  const fields = validateBody(kind === 'picket' ? picketCheckOutSchema : teachingCheckOutSchema, req.body);
+  const tables = scheduleTypeMap[kind];
+  const rows = await query(
+    `SELECT * FROM ${tables.attendance} WHERE ${tables.scheduleId} = ? AND user_id = ?`,
+    [scheduleId, req.user.id],
+  );
+  const current = rows[0];
+  if (!current) throw new HttpError(409, 'Lakukan absen masuk terlebih dahulu.', 'CHECK_IN_REQUIRED');
+  if (current.session_status === 'completed') return json(res, { id: String(current.id), sessionStatus: 'completed', idempotent: true });
+  if (current.session_status !== 'in_progress') throw new HttpError(409, 'Sesi absensi ini tidak dapat diselesaikan.', 'INVALID_ATTENDANCE_STATE');
+  const photoPath = await savePhoto(req.file, 'attendance');
+  try {
+    await inTransaction(async (connection) => {
+      let sql;
+      let params;
+      if (kind === 'picket') {
+        sql = `UPDATE picket_attendances SET check_out_time = NOW(), check_out_photo_url = ?,
+          activity_log = ?, closing_checklist = ?, technical_issue_notes = ?, future_suggestions = ?,
+          session_status = 'completed' WHERE id = ? AND session_status = 'in_progress'`;
+        params = [photoPath, fields.activityLog, JSON.stringify(fields.closingChecklist), fields.technicalIssueNotes, fields.futureSuggestions, current.id];
+      } else {
+        sql = `UPDATE teaching_attendances SET check_out_time = NOW(), check_out_photo_url = ?,
+          meeting_number = ?, topic_taught = ?, students_present = ?, lab_notes = ?,
+          session_status = 'completed' WHERE id = ? AND session_status = 'in_progress'`;
+        params = [photoPath, fields.meetingNumber, fields.topicTaught, fields.studentsPresent, fields.labNotes, current.id];
+      }
+      const [, updated] = await connection.execute(sql, params);
+      if (!updated.affectedRows) throw new HttpError(409, 'Sesi absensi telah berubah. Muat ulang jadwal.', 'ATTENDANCE_STATE_CHANGED');
+      await connection.execute(
+        `UPDATE ${tables.assignments} SET status = 'completed' WHERE ${tables.scheduleId} = ? AND user_id = ?`,
+        [scheduleId, req.user.id],
+      );
+    });
+    json(res, { id: String(current.id), sessionStatus: 'completed' });
+  } catch (error) {
+    await removePrivatePhoto(photoPath);
+    throw error;
+  }
+}));
+
+apiRouter.get('/attendances', asyncRoute(async (req, res) => {
+  const filters = validateBody(z.object({
+    kind: z.enum(['picket', 'teaching']).optional(),
+    month: z.coerce.number().int().min(1).max(12).optional(),
+    year: z.coerce.number().int().min(2000).max(2200).optional(),
+  }), req.query);
+  const types = filters.kind ? [filters.kind] : ['picket', 'teaching'];
+  const lists = await Promise.all(types.map(async (kind) => {
+    const tables = scheduleTypeMap[kind];
+    const dateColumn = kind === 'picket' ? 'p.check_in_time' : 't.check_in_time';
+    const condition = [];
+    const params = [req.user.role === 'admin' ? 1 : 0, req.user.id];
+    if (filters.month) { condition.push(`EXTRACT(MONTH FROM ${dateColumn} AT TIME ZONE 'Asia/Jakarta') = ?`); params.push(filters.month); }
+    if (filters.year) { condition.push(`EXTRACT(YEAR FROM ${dateColumn} AT TIME ZONE 'Asia/Jakarta') = ?`); params.push(filters.year); }
+    const detail = kind === 'picket'
+      ? `s.room_name AS detail, 'Piket Laboratorium' AS title, NULL AS class_name,
+         p.activity_log AS topic, NULL AS students_present, p.closing_checklist,
+         p.technical_issue_notes AS notes, p.future_suggestions`
+      : `CONCAT(s.class_name, ' · ', s.room_name) AS detail, s.course_name AS title, s.class_name,
+         t.topic_taught AS topic, t.students_present, NULL AS closing_checklist,
+         t.lab_notes AS notes, NULL AS future_suggestions`;
+    const idFields = kind === 'picket' ? 'p.id, p.check_in_time, p.check_out_time, p.arrival_status, p.session_status, p.check_in_photo_url, p.check_out_photo_url'
+      : 't.id, t.check_in_time, t.check_out_time, t.arrival_status, t.session_status, t.check_in_photo_url, t.check_out_photo_url';
+    const queryText = `SELECT ${idFields}, ${detail}, '${kind}' AS kind
+      FROM ${tables.attendance} ${kind === 'picket' ? 'p' : 't'}
+      JOIN ${tables.schedules} s ON s.id = ${kind === 'picket' ? 'p.picket_schedule_id' : 't.teaching_schedule_id'}
+      WHERE (? = 1 OR ${kind === 'picket' ? 'p.user_id' : 't.user_id'} = ?) ${condition.length ? 'AND ' + condition.join(' AND ') : ''}
+      ORDER BY ${dateColumn} DESC`;
+    return (await query(queryText, params)).map((row) => ({
+      id: String(row.id), kind, title: row.title, detail: row.detail, className: row.class_name,
+      checkIn: row.check_in_time, checkOut: row.check_out_time, arrivalStatus: row.arrival_status,
+      sessionStatus: row.session_status, topic: row.topic, studentsPresent: row.students_present,
+      closingChecklist: typeof row.closing_checklist === 'string' ? JSON.parse(row.closing_checklist) : row.closing_checklist,
+      notes: row.notes, futureSuggestions: row.future_suggestions,
+      checkInPhotoUrl: `/api/media/attendance/${kind}/${row.id}/check-in`,
+      checkOutPhotoUrl: row.check_out_photo_url ? `/api/media/attendance/${kind}/${row.id}/check-out` : null,
+    }));
+  }));
+  json(res, lists.flat().sort((a, b) => String(b.checkIn).localeCompare(String(a.checkIn))));
+}));
+
+apiRouter.get('/stats', asyncRoute(async (req, res) => {
+  const allUsers = req.user.role === 'admin' ? 1 : 0;
+  const userId = req.user.id;
+  const rows = await query(
+    `SELECT
+      (SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (check_out_time - check_in_time)) / 60), 0)
+       FROM picket_attendances WHERE (? = 1 OR user_id = ?) AND session_status = 'completed'
+       AND check_in_time >= DATE_TRUNC('month', CURRENT_DATE)
+       AND check_in_time < DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '1 month') AS picket_minutes,
+      (SELECT COUNT(*) FROM teaching_attendances WHERE (? = 1 OR user_id = ?) AND session_status = 'completed'
+       AND check_in_time >= DATE_TRUNC('month', CURRENT_DATE)
+       AND check_in_time < DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '1 month') AS teaching_sessions,
+      (SELECT COUNT(*) FROM (
+        SELECT arrival_status, check_in_time FROM picket_attendances WHERE (? = 1 OR user_id = ?)
+        UNION ALL SELECT arrival_status, check_in_time FROM teaching_attendances WHERE (? = 1 OR user_id = ?)
+      ) all_attendance WHERE arrival_status = 'late'
+        AND check_in_time >= DATE_TRUNC('month', CURRENT_DATE)
+        AND check_in_time < DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '1 month') AS late_count,
+      (SELECT COUNT(*) FROM (
+        SELECT session_status, check_in_time FROM picket_attendances WHERE (? = 1 OR user_id = ?)
+        UNION ALL SELECT session_status, check_in_time FROM teaching_attendances WHERE (? = 1 OR user_id = ?)
+      ) all_attendance WHERE session_status = 'incomplete'
+        AND check_in_time >= DATE_TRUNC('month', CURRENT_DATE)
+        AND check_in_time < DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '1 month') AS incomplete_count`,
+    [allUsers, userId, allUsers, userId, allUsers, userId, allUsers, userId, allUsers, userId, allUsers, userId],
+  );
+  const summary = rows[0];
+  json(res, {
+    picketHours: Math.round(Number(summary.picket_minutes) / 60 * 10) / 10,
+    teachingSessions: Number(summary.teaching_sessions),
+    lateCount: Number(summary.late_count),
+    incompleteCount: Number(summary.incomplete_count),
+  });
+}));
+
+apiRouter.post('/leaves', upload.single('photo'), asyncRoute(async (req, res) => {
+  if (!req.file) throw new HttpError(400, 'Foto bukti dari kamera wajib disertakan.', 'PHOTO_REQUIRED');
+  const input = validateBody(z.object({
+    scheduleType: z.enum(['picket', 'teaching']),
+    assignmentId: idSchema,
+    leaveType: z.enum(['sick', 'academic', 'other']),
+    reason: minLength(10, 'Keterangan').max(5000),
+  }), req.body);
+  const tables = scheduleTypeMap[input.scheduleType];
+  const assignments = await query(
+    `SELECT a.id FROM ${tables.assignments} a JOIN ${tables.schedules} s ON s.id = a.${tables.scheduleId}
+     WHERE a.id = ? AND a.user_id = ? AND a.status = 'scheduled' AND s.deleted_at IS NULL
+       AND (s.schedule_date + s.start_time) > CURRENT_TIMESTAMP`,
+    [input.assignmentId, req.user.id],
+  );
+  if (!assignments[0]) throw new HttpError(404, 'Penugasan belum ditemukan atau tidak dapat diajukan izinnya.', 'ASSIGNMENT_NOT_FOUND');
+  const photoPath = await savePhoto(req.file, 'leave');
+  try {
+    const rows = await query(
+      `INSERT INTO leave_requests (user_id, schedule_type, assignment_id, leave_type, reason, proof_photo_url)
+       VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
+      [req.user.id, input.scheduleType, input.assignmentId, input.leaveType, input.reason, photoPath],
+    );
+    json(res, { id: String(rows[0].id), status: 'pending' }, 201);
+  } catch (error) {
+    await removePrivatePhoto(photoPath);
+    throw error;
+  }
+}));
+
+apiRouter.get('/leaves', asyncRoute(async (req, res) => {
+  const rows = await query(`SELECT id, schedule_type, assignment_id, leave_type, reason, status, created_at
+    FROM leave_requests WHERE user_id = ? ORDER BY created_at DESC`, [req.user.id]);
+  json(res, rows.map((row) => ({ id: String(row.id), scheduleType: row.schedule_type, assignmentId: String(row.assignment_id), leaveType: row.leave_type, reason: row.reason, status: row.status, createdAt: row.created_at })));
+}));
+
+apiRouter.post('/swaps', asyncRoute(async (req, res) => {
+  const input = validateBody(z.object({
+    scheduleType: z.enum(['picket', 'teaching']),
+    requesterAssignmentId: idSchema,
+    substituteId: idSchema,
+    substituteAssignmentId: idSchema.optional(),
+    reason: minLength(10, 'Alasan').max(5000),
+  }), req.body);
+  if (Number(input.substituteId) === Number(req.user.id)) throw new HttpError(400, 'Pilih asisten pengganti yang berbeda.', 'INVALID_SUBSTITUTE');
+  const tables = scheduleTypeMap[input.scheduleType];
+  const [requester, substitute] = await Promise.all([
+    query(`SELECT a.id FROM ${tables.assignments} a JOIN ${tables.schedules} s ON s.id = a.${tables.scheduleId}
+      WHERE a.id = ? AND a.user_id = ? AND a.status = 'scheduled' AND s.deleted_at IS NULL
+        AND (s.schedule_date + s.start_time) > CURRENT_TIMESTAMP`, [input.requesterAssignmentId, req.user.id]),
+    query(`SELECT id FROM users WHERE id = ? AND status = 'active' AND role = 'aslab' AND deleted_at IS NULL`, [input.substituteId]),
+  ]);
+  if (!requester[0]) throw new HttpError(404, 'Penugasan tidak ditemukan.', 'ASSIGNMENT_NOT_FOUND');
+  if (!substitute[0]) throw new HttpError(404, 'Asisten pengganti tidak ditemukan.', 'SUBSTITUTE_NOT_FOUND');
+  if (input.substituteAssignmentId) {
+    const reverse = await query(
+      `SELECT a.id FROM ${tables.assignments} a JOIN ${tables.schedules} s ON s.id = a.${tables.scheduleId}
+       WHERE a.id = ? AND a.user_id = ? AND a.status = 'scheduled' AND s.deleted_at IS NULL
+         AND (s.schedule_date + s.start_time) > CURRENT_TIMESTAMP`,
+      [input.substituteAssignmentId, input.substituteId],
+    );
+    if (!reverse[0]) throw new HttpError(404, 'Jadwal barter tidak ditemukan.', 'SUBSTITUTE_ASSIGNMENT_NOT_FOUND');
+  }
+  const rows = await query(
+    `INSERT INTO shift_swaps (requester_id, substitute_id, schedule_type, requester_assignment_id, substitute_assignment_id, reason)
+     VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
+    [req.user.id, input.substituteId, input.scheduleType, input.requesterAssignmentId, input.substituteAssignmentId || null, input.reason],
+  );
+  json(res, { id: String(rows[0].id), status: 'pending_substitute' }, 201);
+}));
+
+apiRouter.get('/swaps', asyncRoute(async (req, res) => {
+  const rows = await query(`SELECT sw.id, sw.requester_id, sw.substitute_id, sw.schedule_type,
+    sw.requester_assignment_id, sw.substitute_assignment_id, sw.reason, sw.status, sw.created_at,
+    requester.name AS requester_name, substitute.name AS substitute_name
+    FROM shift_swaps sw JOIN users requester ON requester.id = sw.requester_id
+    JOIN users substitute ON substitute.id = sw.substitute_id
+    WHERE (? = 1 OR sw.requester_id = ? OR sw.substitute_id = ?)
+    ORDER BY sw.created_at DESC`, [req.user.role === 'admin' ? 1 : 0, req.user.id, req.user.id]);
+  json(res, rows.map((row) => ({
+    id: String(row.id), requesterId: Number(row.requester_id), substituteId: Number(row.substitute_id),
+    scheduleType: row.schedule_type, requesterAssignmentId: String(row.requester_assignment_id),
+    substituteAssignmentId: row.substitute_assignment_id ? String(row.substitute_assignment_id) : null,
+    reason: row.reason, status: row.status, createdAt: row.created_at,
+    requesterName: row.requester_name, substituteName: row.substitute_name,
+  })));
+}));
+
+apiRouter.patch('/swaps/:id/substitute-decision', asyncRoute(async (req, res) => {
+  const { approve } = validateBody(z.object({ approve: z.boolean() }), req.body);
+  const [, result] = await execute(
+    `UPDATE shift_swaps SET status = ? WHERE id = ? AND substitute_id = ? AND status = 'pending_substitute'`,
+    [approve ? 'pending_admin' : 'rejected', idSchema.parse(req.params.id), req.user.id],
+  );
+  if (!result.affectedRows) throw new HttpError(404, 'Permintaan tidak ditemukan atau sudah ditinjau.', 'SWAP_NOT_FOUND');
+  json(res, { status: approve ? 'pending_admin' : 'rejected' });
+}));
+
+apiRouter.get('/admin/users', requireAdmin, asyncRoute(async (req, res) => {
+  const status = z.enum(['pending', 'active', 'inactive']).optional().parse(req.query.status);
+  const rows = await query(
+    `SELECT id, nim, name, email, phone, division, role, status, created_at
+     FROM users WHERE deleted_at IS NULL ${status ? 'AND status = ?' : ''}
+     ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC`,
+    status ? [status] : [],
+  );
+  json(res, rows.map(userPublic));
+}));
+
+apiRouter.patch('/admin/users/:id/status', requireAdmin, asyncRoute(async (req, res) => {
+  const { status } = validateBody(z.object({ status: z.enum(['active', 'inactive']) }), req.body);
+  const [, result] = await execute(
+    `UPDATE users SET status = ? WHERE id = ? AND role = 'aslab' AND deleted_at IS NULL AND status = 'pending'`,
+    [status, idSchema.parse(req.params.id)],
+  );
+  if (!result.affectedRows) throw new HttpError(404, 'Pendaftaran tidak ditemukan atau sudah ditinjau.', 'USER_NOT_FOUND');
+  json(res, { status });
+}));
+
+apiRouter.get('/admin/leaves', requireAdmin, asyncRoute(async (_req, res) => {
+  const rows = await query(`SELECT l.id, l.user_id, u.name, l.schedule_type, l.assignment_id,
+      l.leave_type, l.reason, l.status, l.created_at
+    FROM leave_requests l JOIN users u ON u.id = l.user_id
+    WHERE l.status = 'pending' ORDER BY l.created_at ASC`);
+  json(res, rows.map((row) => ({
+    id: String(row.id), userId: Number(row.user_id), name: row.name, scheduleType: row.schedule_type,
+    assignmentId: String(row.assignment_id), leaveType: row.leave_type, reason: row.reason,
+    status: row.status, createdAt: row.created_at,
+    proofPhotoUrl: `/api/media/leaves/${row.id}`,
+  })));
+}));
+
+apiRouter.patch('/admin/leaves/:id/decision', requireAdmin, asyncRoute(async (req, res) => {
+  const { approve } = validateBody(z.object({ approve: z.boolean() }), req.body);
+  const status = approve ? 'approved' : 'rejected';
+  await inTransaction(async (connection) => {
+    const [rows] = await connection.execute(`SELECT * FROM leave_requests WHERE id = ? AND status = 'pending' FOR UPDATE`, [idSchema.parse(req.params.id)]);
+    if (!rows[0]) throw new HttpError(404, 'Pengajuan tidak ditemukan atau sudah ditinjau.', 'LEAVE_NOT_FOUND');
+    await connection.execute(`UPDATE leave_requests SET status = ?, reviewed_by = ? WHERE id = ?`, [status, req.user.id, rows[0].id]);
+    if (approve) {
+      const table = scheduleTypeMap[rows[0].schedule_type].assignments;
+      await connection.execute(`UPDATE ${table} SET status = 'excused' WHERE id = ? AND user_id = ?`, [rows[0].assignment_id, rows[0].user_id]);
+    }
+  });
+  json(res, { status });
+}));
+
+apiRouter.get('/admin/swaps', requireAdmin, asyncRoute(async (_req, res) => {
+  const rows = await query(`SELECT sw.id, sw.requester_id, requester.name AS requester_name, sw.substitute_id,
+    substitute.name AS substitute_name, sw.schedule_type, sw.requester_assignment_id,
+    sw.substitute_assignment_id, sw.reason, sw.status, sw.created_at
+    FROM shift_swaps sw JOIN users requester ON requester.id = sw.requester_id
+    JOIN users substitute ON substitute.id = sw.substitute_id
+    WHERE sw.status = 'pending_admin' ORDER BY sw.created_at ASC`);
+  json(res, rows.map((row) => ({
+    id: String(row.id), requesterId: Number(row.requester_id), requesterName: row.requester_name,
+    substituteId: Number(row.substitute_id), substituteName: row.substitute_name,
+    scheduleType: row.schedule_type, requesterAssignmentId: String(row.requester_assignment_id),
+    substituteAssignmentId: row.substitute_assignment_id ? String(row.substitute_assignment_id) : null,
+    reason: row.reason, status: row.status, createdAt: row.created_at,
+  })));
+}));
+
+apiRouter.patch('/admin/swaps/:id/decision', requireAdmin, asyncRoute(async (req, res) => {
+  const { approve } = validateBody(z.object({ approve: z.boolean() }), req.body);
+  const status = approve ? 'approved' : 'rejected';
+  await inTransaction(async (connection) => {
+    const [requests] = await connection.execute(`SELECT * FROM shift_swaps WHERE id = ? AND status = 'pending_admin' FOR UPDATE`, [idSchema.parse(req.params.id)]);
+    const swap = requests[0];
+    if (!swap) throw new HttpError(404, 'Permintaan tidak ditemukan atau belum disetujui pengganti.', 'SWAP_NOT_FOUND');
+    if (approve) {
+      const tables = scheduleTypeMap[swap.schedule_type];
+      const [assignment] = await connection.execute(
+        `SELECT a.id, a.user_id, a.${tables.scheduleId} AS schedule_id
+         FROM ${tables.assignments} a JOIN ${tables.schedules} s ON s.id = a.${tables.scheduleId}
+         WHERE a.id = ? AND a.status = 'scheduled' AND s.deleted_at IS NULL
+           AND (s.schedule_date + s.start_time) > CURRENT_TIMESTAMP FOR UPDATE`,
+        [swap.requester_assignment_id],
+      );
+      if (!assignment[0] || Number(assignment[0].user_id) !== Number(swap.requester_id)) {
+        throw new HttpError(409, 'Penugasan pemohon sudah berubah dan tidak dapat ditukar.', 'ASSIGNMENT_CHANGED');
+      }
+      let substituteAssignment = null;
+      const [sameDateAssignment] = await connection.execute(
+        `SELECT id FROM ${tables.assignments} WHERE ${tables.scheduleId} = (
+          SELECT ${tables.scheduleId} FROM ${tables.assignments} WHERE id = ?
+        ) AND user_id = ?`,
+        [swap.requester_assignment_id, swap.substitute_id],
+      );
+      if (sameDateAssignment[0]) throw new HttpError(409, 'Pengganti sudah bertugas pada jadwal yang sama.', 'DUPLICATE_ASSIGNMENT');
+      if (swap.substitute_assignment_id) {
+        const [other] = await connection.execute(
+          `SELECT a.id, a.user_id, a.${tables.scheduleId} AS schedule_id
+           FROM ${tables.assignments} a JOIN ${tables.schedules} s ON s.id = a.${tables.scheduleId}
+           WHERE a.id = ? AND a.status = 'scheduled' AND s.deleted_at IS NULL
+             AND (s.schedule_date + s.start_time) > CURRENT_TIMESTAMP FOR UPDATE`,
+          [swap.substitute_assignment_id],
+        );
+        if (!other[0] || Number(other[0].user_id) !== Number(swap.substitute_id)) {
+          throw new HttpError(409, 'Penugasan barter sudah berubah.', 'ASSIGNMENT_CHANGED');
+        }
+        substituteAssignment = other[0];
+      }
+      const affectedScheduleIds = substituteAssignment
+        ? [assignment[0].schedule_id, substituteAssignment.schedule_id]
+        : [assignment[0].schedule_id];
+      const placeholders = affectedScheduleIds.map(() => '?').join(',');
+      const [existingAttendance] = await connection.execute(
+        `SELECT id FROM ${tables.attendance}
+         WHERE ${tables.scheduleId} IN (${placeholders}) AND user_id IN (?, ?) LIMIT 1 FOR UPDATE`,
+        [...affectedScheduleIds, swap.requester_id, swap.substitute_id],
+      );
+      if (existingAttendance[0]) {
+        throw new HttpError(409, 'Salah satu asisten sudah melakukan absensi pada jadwal ini.', 'ATTENDANCE_ALREADY_RECORDED');
+      }
+      if (substituteAssignment) {
+        await connection.execute(`DELETE FROM ${tables.assignments} WHERE id IN (?, ?)`, [assignment[0].id, substituteAssignment.id]);
+        await connection.execute(
+          `INSERT INTO ${tables.assignments} (${tables.scheduleId}, user_id, status) VALUES (?, ?, 'scheduled')`,
+          [assignment[0].schedule_id, swap.substitute_id],
+        );
+        await connection.execute(
+          `INSERT INTO ${tables.assignments} (${tables.scheduleId}, user_id, status) VALUES (?, ?, 'scheduled')`,
+          [substituteAssignment.schedule_id, swap.requester_id],
+        );
+      } else {
+        await connection.execute(
+          `UPDATE ${tables.assignments} SET user_id = ? WHERE id = ?`,
+          [swap.substitute_id, swap.requester_assignment_id],
+        );
+      }
+    }
+    await connection.execute(`UPDATE shift_swaps SET status = ?, reviewed_by = ? WHERE id = ?`, [status, req.user.id, swap.id]);
+  });
+  json(res, { status });
+}));
+
+apiRouter.get('/admin/settings', requireAdmin, asyncRoute(async (_req, res) => {
+  const rows = await query(`SELECT setting_key, setting_value, updated_at FROM app_settings ORDER BY setting_key`);
+  json(res, Object.fromEntries(rows.map((row) => [row.setting_key, { value: row.setting_value, updatedAt: row.updated_at }])));
+}));
+
+apiRouter.patch('/admin/settings', requireAdmin, asyncRoute(async (req, res) => {
+  const values = validateBody(z.object({
+    picket_tolerance_minutes: z.coerce.number().int().min(0).max(180).optional(),
+    teaching_tolerance_minutes: z.coerce.number().int().min(0).max(180).optional(),
+    early_checkin_window_minutes: z.coerce.number().int().min(0).max(180).optional(),
+    reminder_before_minutes: z.coerce.number().int().min(0).max(1440).optional(),
+  }).refine((value) => Object.keys(value).length > 0, 'Minimal satu pengaturan harus diisi.'), req.body);
+  await inTransaction(async (connection) => {
+    for (const [key, value] of Object.entries(values)) {
+      await connection.execute(
+        `INSERT INTO app_settings (setting_key, setting_value) VALUES (?, ?)
+         ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value`,
+        [key, String(value)],
+      );
+    }
+  });
+  json(res, values);
+}));
+
+apiRouter.get('/reports/attendance.csv', requireAdmin, asyncRoute(async (req, res) => {
+  const { month, year } = validateBody(z.object({
+    month: z.coerce.number().int().min(1).max(12),
+    year: z.coerce.number().int().min(2000).max(2200),
+  }), req.query);
+  const rows = await query(
+    `SELECT u.nim, u.name, 'picket' AS kind, s.room_name AS activity, p.check_in_time,
+      p.check_out_time, p.arrival_status, p.session_status
+     FROM picket_attendances p JOIN users u ON u.id = p.user_id
+     JOIN picket_schedules s ON s.id = p.picket_schedule_id
+     WHERE EXTRACT(MONTH FROM p.check_in_time AT TIME ZONE 'Asia/Jakarta') = ?
+       AND EXTRACT(YEAR FROM p.check_in_time AT TIME ZONE 'Asia/Jakarta') = ?
+     UNION ALL
+     SELECT u.nim, u.name, 'teaching', s.course_name, t.check_in_time,
+      t.check_out_time, t.arrival_status, t.session_status
+     FROM teaching_attendances t JOIN users u ON u.id = t.user_id
+     JOIN teaching_schedules s ON s.id = t.teaching_schedule_id
+     WHERE EXTRACT(MONTH FROM t.check_in_time AT TIME ZONE 'Asia/Jakarta') = ?
+       AND EXTRACT(YEAR FROM t.check_in_time AT TIME ZONE 'Asia/Jakarta') = ?
+     ORDER BY check_in_time`,
+    [month, year, month, year],
+  );
+  const quote = (value) => {
+    const text = String(value ?? '');
+    const safeText = /^[\s]*[=+\-@]/.test(text) ? `'${text}` : text;
+    return `"${safeText.replaceAll('"', '""')}"`;
+  };
+  const csv = ['NIM,Nama,Jenis,Aktivitas,Check-in,Check-out,Kedatangan,Status']
+    .concat(rows.map((row) => [row.nim, row.name, row.kind, row.activity, row.check_in_time, row.check_out_time, row.arrival_status, row.session_status].map(quote).join(',')))
+    .join('\r\n');
+  res.type('text/csv').attachment(`labassist-attendance-${year}-${String(month).padStart(2, '0')}.csv`).send(csv);
+}));
+
+apiRouter.get('/media/attendance/:kind/:id/:side', asyncRoute(async (req, res) => {
+  const kind = z.enum(['picket', 'teaching']).parse(req.params.kind);
+  const side = z.enum(['check-in', 'check-out']).parse(req.params.side);
+  const id = idSchema.parse(req.params.id);
+  const tables = scheduleTypeMap[kind];
+  const photoColumn = side === 'check-in' ? 'check_in_photo_url' : 'check_out_photo_url';
+  const rows = await query(
+    `SELECT id, user_id, ${photoColumn} AS path FROM ${tables.attendance} WHERE id = ?`,
+    [id],
+  );
+  if (!rows[0] || !rows[0].path) throw new HttpError(404, 'Foto tidak ditemukan.', 'MEDIA_NOT_FOUND');
+  if (req.user.role !== 'admin' && Number(rows[0].user_id) !== Number(req.user.id)) {
+    throw new HttpError(403, 'Anda tidak memiliki izin melihat foto ini.', 'FORBIDDEN');
+  }
+  const buffer = await readPrivatePhoto(rows[0].path);
+  res.set('Cache-Control', 'private, no-store');
+  res.type(rows[0].path.endsWith('.png') ? 'image/png' : rows[0].path.endsWith('.webp') ? 'image/webp' : 'image/jpeg').send(buffer);
+}));
+
+apiRouter.get('/media/leaves/:id', asyncRoute(async (req, res) => {
+  const rows = await query(`SELECT user_id, proof_photo_url AS path FROM leave_requests WHERE id = ?`, [idSchema.parse(req.params.id)]);
+  if (!rows[0]) throw new HttpError(404, 'Foto bukti tidak ditemukan.', 'MEDIA_NOT_FOUND');
+  if (req.user.role !== 'admin' && Number(rows[0].user_id) !== Number(req.user.id)) {
+    throw new HttpError(403, 'Anda tidak memiliki izin melihat foto ini.', 'FORBIDDEN');
+  }
+  const buffer = await readPrivatePhoto(rows[0].path);
+  res.set('Cache-Control', 'private, no-store').type('image/jpeg').send(buffer);
+}));

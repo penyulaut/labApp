@@ -1,0 +1,61 @@
+import { z } from 'zod';
+import { HttpError } from './errors.js';
+
+export const idSchema = z.coerce.number().int().positive();
+export const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}, 'Tanggal tidak valid.');
+export const timeSchema = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/);
+
+export const registerSchema = z.object({
+  name: z.string().trim().min(2).max(150),
+  nim: z.string().trim().min(4).max(32),
+  email: z.string().trim().email().max(254).transform((value) => value.toLowerCase()),
+  phone: z.string().trim().min(8).max(32),
+  division: z.string().trim().min(2).max(80),
+  password: z.string().min(8).max(72),
+});
+
+const closingChecklistSchema = z.preprocess((value) => {
+  if (typeof value !== 'string') return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}, z.object({
+  ac_projector_off: z.boolean(),
+  whiteboard_clean: z.boolean(),
+  chairs_tables_neat: z.boolean(),
+  lights_off: z.boolean(),
+  windows_doors_locked: z.boolean(),
+  room_swept: z.boolean(),
+}).strict());
+
+export const picketCheckOutSchema = z.object({
+  activityLog: z.string().trim().min(10).max(5000),
+  closingChecklist: closingChecklistSchema,
+  technicalIssueNotes: z.string().trim().max(5000).optional().default(''),
+  futureSuggestions: z.string().trim().max(5000).optional().default(''),
+});
+
+export const teachingCheckOutSchema = z.object({
+  meetingNumber: z.coerce.number().int().positive(),
+  topicTaught: z.string().trim().min(10).max(5000),
+  studentsPresent: z.coerce.number().int().min(0).max(1000),
+  labNotes: z.string().trim().max(5000).optional().default(''),
+});
+
+export function validateBody(schema, value) {
+  const result = schema.safeParse(value);
+  if (!result.success) throw result.error;
+  return result.data;
+}
+
+export function validateScheduleTime(startTime, endTime) {
+  if (!timeSchema.safeParse(startTime).success || !timeSchema.safeParse(endTime).success) {
+    throw new HttpError(400, 'Format waktu harus HH:mm.', 'INVALID_TIME');
+  }
+  if (startTime >= endTime) throw new HttpError(400, 'Jam selesai harus setelah jam mulai.', 'INVALID_TIME_RANGE');
+}
