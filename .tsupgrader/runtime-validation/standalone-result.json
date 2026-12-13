@@ -1,0 +1,163 @@
+{
+  "planHash": "07dcc39157ae643105ce7a0dd40f2d0169cd4980eab526f05c9c6e2b161314ca",
+  "phase": "standalone",
+  "recordedAtUtc": "2026-12-13T10:51:37.5880019Z",
+  "retryCount": 0,
+  "resetBaseline": false,
+  "complete": true,
+  "result": {
+    "setupSucceeded": true,
+    "setupDurationMs": 1871,
+    "setupFailureOutput": null,
+    "assertions": [
+      {
+        "name": "tests-pass",
+        "kind": "process",
+        "verificationMethod": "test-results",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "\r\n\u003E labassist@1.0.0 test\r\n\u003E node --test\r\n\r\nTAP version 13\r\n# Subtest: source page exposes all primary navigation destinations\r\nok 1 - source page exposes all primary navigation destinations\r\n  ---\r\n  duration_ms: 0.9603\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: source app includes core attendance, schedule, history and account flows\r\nok 2 - source app includes core attendance, schedule, history and account flows\r\n  ---\r\n  duration_ms: 1.4407\r\n  type: \u0027test\u0027\r\n  ...\r\n1..2\r\n# tests 2\r\n# suites 0\r\n# pass 2\r\n# fail 0\r\n# cancelled 0\r\n# skipped 0\r\n# todo 0\r\n# duration_ms 84.8911\r\n",
+        "durationMs": 732,
+        "testResults": {
+          "testFramework": "unknown",
+          "runnerDetectedFrom": "none",
+          "testsTotal": 0,
+          "testsPassed": 0,
+          "testsFailed": 0,
+          "testsSkipped": 0,
+          "parseFailed": true
+        }
+      },
+      {
+        "name": "static-page-serves",
+        "kind": "http-probe",
+        "verificationMethod": "http-status",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": null,
+        "outputSample": "HTTP 200\n\u003C!DOCTYPE html\u003E\r\n\u003Chtml lang=\u0022id\u0022\u003E\r\n\u003Chead\u003E\r\n  \u003Cmeta charset=\u0022UTF-8\u0022\u003E\r\n  \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1.0\u0022\u003E\r\n  \u003Cmeta name=\u0022theme-color\u0022 content=\u0022#f5f7fa\u0022\u003E\r\n  \u003Ctitle\u003ELabAssist \u2014 Dashboard\u003C/title\u003E\r\n  \u003Clink rel=\u0022stylesheet\u0022 href=\u0022styles.css\u0022\u003E\r\n\u003C/head\u003E\r\n\u003Cbody\u003E\r\n  \u003Cdiv class=\u0022app-shell\u0022\u003E\r\n    \u003Caside class=\u0022sidebar\u0022\u003E\r\n      \u003Ca class=\u0022brand\u0022 href=\u0022#\u0022 aria-label=\u0022LabAssist beranda\u0022\u003E\r\n        \u003Cspan class=\u0022brand-mark\u0022 aria-hidden=\u0022true\u0022\u003E\r\n          \u003Csvg viewBox=\u00220 0 32 32\u0022 fill=\u0022none\u0022\u003E\r\n            \u003Cpath d=\u0022M12 5h8M14 5v8.2L7.8 24a2.7 2.7 0 0 0 2.3 4h11.8a2.7 2.7 0 0 0 2.3-4L18 13.2V5\u0022 stroke=\u0022currentColor\u0022 stroke-width=\u00222.2\u0022 stroke-linecap=\u0022round\u0022 stroke-linejoin=\u0022round\u0022/\u003E\r\n            \u003Cpath d=\u0022M10.5 21h11\u0022 stroke=\u0022currentColor\u0022 stroke-width=\u00222.2\u0022 stroke-linecap=\u0022round\u0022/\u003E\r\n            \u003Ccircle cx=\u002214\u0022 cy=\u002218\u0022 r=\u00221\u0022 fill=\u0022currentColor\u0022/\u003E\r\n            \u003Ccircle cx=\u002219\u0022 cy=\u002224\u0022 r=\u00221\u0022 fill=\u0022currentColor\u0022/\u003E\r\n          \u003C/svg\u003E\r\n        \u003C/span\u003E\r\n        \u003Cspan class=\u0022brand-copy\u0022\u003E\r\n          \u003Cstrong\u003ELabAssist\u003C/strong\u003E\r\n          \u003Csmall\u003ELABORATORY PORTAL\u003C/small\u003E\r\n        \u003C/span\u003E\r\n      \u003C/a\u003E\r\n\r\n      \u003Cdiv class=\u0022sidebar-label\u0022\u003EMENU UTAMA\u003C/div\u003E\r\n      \u003Cnav class=\u0022main-nav\u0022 aria-label=\u0022Menu utama\u0022\u003E\r\n        \u003Ca class=\u0022nav-link active\u0022 href=\u0022#dashboard\u0022 aria-label=\u0022Dashboard\u0022\u003E\r\n          \u003Csvg viewBox=\u00220 0 24 24\u0022 aria-hidden=\u0022true\u0022\u003E\u003Crect x=\u00223\u0022 y=\u00223\u0022 width=\u00228\u0022 height=\u00228\u0022 rx=\u00222\u0022/\u003E\u003Crect x=\u002213\u0022 y=\u00223\u0022 width=\u00228\u0022 height=\u00225\u0022 rx=\u00222\u0022/\u003E\u003Crect x=\u002213\u0022 y=\u002210\u0022 width=\u00228\u0022 height=\u002211\u0022 rx=\u00222\u0022/\u003E\u003Crect x=\u00223\u0022 y=\u002213\u0022 width=\u00228\u0022 height=\u00228\u0022 rx=\u00222\u0022/\u003E\u003C/svg\u003E\r\n          \u003Cspan\u003EDashboard\u003C/span\u003E\r\n        \u003C/a\u003E\r\n        \u003Ca class=\u0022nav-link\u0022 href=\u0022#jadwal\u0022 aria-label=\u0022Jadwal Saya\u0022\u003E\r\n          \u003Csvg viewBox=\u00220 0 24 24\u0022 aria-hidden=\u0022true\u0022\u003E\u003Crect x=\u00223\u0022 y=\u00225\u0022 width=\u002218\u0022 height=\u002216\u0022 rx=\u00222\u0022/\u003E\u003Cpath d=\u0022M16 3v4M8 3v4M3 10h18\u0022/\u003E\u003C/svg\u003E\r\n          \u003Cspan\u003EJadwal Saya\u003C/span\u003E\r\n          \u003Cspan class=\u0022nav-count\u0022\u003E3\u003C/span\u003E\r\n        \u003C/a\u003E\r\n        \u003Ca class=\u0022nav-link\u0022 href=\u0022#riwayat\u0022 aria-label=\u0022Riwayat Absensi\u0022\u003E\r\n          \u003Csvg viewBox=\u00220 0 24 24\u0022 aria-hidden=\u0022true\u0022\u003E\u003Cpath d=\u0022M3 12a9 9 0 1 0 2.6-6.4L3 8\u0022/\u003E\u003Cpath d=\u0022M3 3v5h5M12 7v5l3 2\u0022/\u003E\u003C/svg\u003E\r\n          \u003Cspan\u003ERiwayat Absensi\u003C/span\u003E\r\n        \u003C/a\u003E\r\n        \u003Ca class=\u0022nav-link\u0022 href=\u0022#pengumuman\u0022 aria-label=\u0022Pengumuman\u0022\u003E\r\n          \u003Csvg viewBox=\u00220 0 24 24\u0022 aria-hidden=\u0022true\u0022\u003E\u003Cpath d=\u0022M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4\u0022/\u003E\u003C/svg\u003E\r\n          \u003Cspan\u003EPengumuman\u003C/span\u003E\r\n          \u003Cspan class=\u0022nav-dot\u0022 aria-label=\u0022Ada pengumuman baru\u0022\u003E\u003C/span\u003E\r\n        \u003C/a\u003E\r\n        \u003Ca class=\u0022nav-link\u0022 href=\u0022#izin\u0022 aria-label=\u0022Pengajuan Izin\u0022\u003E\r\n          \u003Csvg viewBox=\u00220 0 24 24\u0022 aria-hidden=\u0022true\u0022\u003E\u003Cpath d=\u0022M12 3 4 6v5c0 5 3.4 8.5 8 10 4.6-1.5 8-5 8-10V6l-8-3Z\u0022/\u003E\u003Cpath d=\u0022m9 12 2 2 4-4\u0022/\u003E\u003C/svg\u003E\r\n          \u003Cspan\u003EPengajuan Izin\u003C/span\u003E\r\n        \u003C/a\u003E\r\n      \u003C/nav\u003E\r\n\r\n      \u003Cdiv class=\u0022sidebar-label tools-label\u0022\u003ELAINNYA\u003C/div\u003E\r\n      \u003Cnav class=\u0022main-nav\u0022 aria-label=\u0022Menu lainnya\u0022\u003E\r\n        \u003Ca class=\u0022nav-link\u0022 href=\u0022#tukar-jadwal\u0022 aria-label=\u0022Tukar Jadwal\u0022\u003E\r\n          \u003Csvg viewBox=\u00220 0 24 24\u0022 aria-hidden=\u0022true\u0022\u003E\u003Cpath d=\u0022M17 3l4 4-4 4M3 7h18M7 21l-4-4 4-4m14 4H3\u0022/\u003E\u003C/svg\u003E\r\n          \u003Cspan\u003ETukar Jadwal\u003C/span\u003E\r\n        \u003C/a\u003E\r\n        \u003Ca class=\u0022nav-link\u0022 href=\u0022#admin\u0022 aria-label=\u0022Panel Koordinator\u0022\u003E\r\n          \u003Csvg viewBox=\u00220 0 24 24\u0022 aria-hidden=\u0022true\u0022\u003E\u003Cpath d=\u0022M12 3 4 6v5c0 5 3.4 8.5 8 10 4.6-1.5 8-5 8-10V6l-8-3Z\u0022/\u003E\u003Cpath d=\u0022m9 12 2 2 4-4\u0022/\u003E\u003C/svg\u003E\r\n          \u003Cspan\u003EPanel Koordinator\u003C/span\u003E\r\n        \u003C/a\u003E\r\n        \u003Ca class=\u0022nav-link\u0022 href=\u0022#profil\u0022 aria-label=\u0022Profil Saya\u0022\u003E\r\n          \u003Csvg viewBox=\u00220 0 24 24\u0022 aria-hidden=\u0022true\u0022\u003E\u003Ccircle cx=\u002212\u0022 cy=\u00228\u0022 r=\u00224\u0022/\u003E\u003Cpath d=\u0022M4 21a8 8 0 0 1 16 0\u0022/\u003E\u003C/svg\u003E\r\n          \u003Cspan\u003EProfil Saya\u003C/span\u003E\r\n        \u003C/a\u003E\r\n      \u003C/nav\u003E\r\n\r\n      \u003Cdiv class=\u0022sidebar-spacer\u0022\u003E\u003C/div\u003E\r\n      \u003Csection class=\u0022help-card\u0022\u003E\r\n        \u003Cspan class=\u0022help-icon\u0022 aria-hidden=\u0022true\u0022\u003E\r\n          \u003Csvg viewBox=\u00220 0 24 24\u0022\u003E\u003Ccircle cx=\u002212\u0022 cy=\u002212\u0022 r=\u00229\u0022/\u003E\u003Cpath d=\u0022M9.6 9a2.5 2.5 0 1 1 4.3 1.7c-1.1 1.1-1.9 1.4-1.9 3M12 17.5v.1\u0022/\u003E\u003C/svg\u003E\r\n        \u003C/span\u003E\r\n        \u003Cstrong\u003EButuh bantuan?\u003C/strong\u003E\r\n        \u003Cp\u003EHubungi koordinator lab jika ada kendala.\u003C/p\n\u2026[truncated]",
+        "durationMs": 601
+      },
+      {
+        "name": "source-script-serves",
+        "kind": "http-probe",
+        "verificationMethod": "http-status",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": null,
+        "outputSample": "HTTP 200\n(() =\u003E {\r\n  const page = document.getElementById(\u0022page-content\u0022);\r\n  const breadcrumb = document.querySelector(\u0022.breadcrumb strong\u0022);\r\n  const toastRegion = document.getElementById(\u0022toast-region\u0022);\r\n  const initialDashboard = page.innerHTML;\r\n\r\n  const routes = {\r\n    dashboard: \u0022Dashboard\u0022,\r\n    jadwal: \u0022Jadwal Saya\u0022,\r\n    riwayat: \u0022Riwayat Absensi\u0022,\r\n    pengumuman: \u0022Pengumuman\u0022,\r\n    \u0022tukar-jadwal\u0022: \u0022Tukar Jadwal\u0022,\r\n    admin: \u0022Panel Koordinator\u0022,\r\n    profil: \u0022Profil Saya\u0022,\r\n    izin: \u0022Pengajuan Izin\u0022,\r\n    absensi: \u0022Absensi\u0022,\r\n    login: \u0022Masuk\u0022,\r\n    register: \u0022Buat Akun\u0022,\r\n    forgot: \u0022Reset Password\u0022\r\n  };\r\n\r\n  const state = {\r\n    scheduleTab: \u0022piket\u0022,\r\n    selectedDay: \u0022Senin\u0022,\r\n    historyType: \u0022semua\u0022,\r\n    historyMonth: \u0022Februari\u0022,\r\n    historyYear: \u00222025\u0022,\r\n    adminTab: \u0022akun\u0022,\r\n    captureMode: \u0022checkin\u0022,\r\n    activeSchedule: \u0022shift-pagi\u0022,\r\n    activeTitle: \u0022Piket Laboratorium\u0022,\r\n    prefillSchedule: \u0022\u0022,\r\n    cameraStream: null,\r\n    photoData: \u0022\u0022,\r\n    checkIns: { \u0022shift-pagi\u0022: \u0022Sudah masuk\u0022 },\r\n    swaps: [],\r\n    leaves: [],\r\n    pendingAccounts: [\r\n      { name: \u0022Rizky Kurniawan\u0022, nim: \u00222310512071\u0022, division: \u0022Jaringan\u0022, submitted: \u002223 Feb 2025\u0022 },\r\n      { name: \u0022Nabila Putri\u0022, nim: \u00222310512084\u0022, division: \u0022Multimedia\u0022, submitted: \u002222 Feb 2025\u0022 }\r\n    ],\r\n    pendingSwaps: [\r\n      { name: \u0022Dina Safitri\u0022, schedule: \u0022Piket Lab \u00B7 Shift Pagi\u0022, date: \u002226 Feb 2025\u0022, substitute: \u0022Fajar Aji\u0022 },\r\n      { name: \u0022Raka Pratama\u0022, schedule: \u0022Praktikum Basis Data \u00B7 Kelas A\u0022, date: \u002227 Feb 2025\u0022, substitute: \u0022Aditya Nugraha\u0022 }\r\n    ],\r\n    pendingLeaves: [\r\n      { name: \u0022Fajar Aji\u0022, type: \u0022Izin Akademik\u0022, schedule: \u0022Piket Lab \u00B7 Shift Siang\u0022, date: \u002225 Feb 2025\u0022 }\r\n    ],\r\n    adminSchedules: [],\r\n    toastTimer: null\r\n  };\r\n\r\n  const sampleActivities = [\r\n    { type: \u0022Piket\u0022, title: \u0022Piket Laboratorium\u0022, detail: \u0022Lab Jaringan Komputer\u0022, date: \u002221 Feb 2025\u0022, in: \u002207:58\u0022, out: \u002212:04\u0022, status: \u0022Tepat waktu\u0022, tone: \u0022on-time\u0022 },\r\n    { type: \u0022Mengajar\u0022, title: \u0022Praktikum Pemrograman Web\u0022, detail: \u0022Kelas B \u00B7 Lab Multimedia\u0022, date: \u002220 Feb 2025\u0022, in: \u002213:06\u0022, out: \u002215:32\u0022, status: \u0022Terlambat\u0022, tone: \u0022late\u0022 },\r\n    { type: \u0022Piket\u0022, title: \u0022Piket Laboratorium\u0022, detail: \u0022Lab Jaringan Komputer\u0022, date: \u002219 Feb 2025\u0022, in: \u002208:00\u0022, out: \u002212:01\u0022, status: \u0022Tepat waktu\u0022, tone: \u0022on-time\u0022 },\r\n    { type: \u0022Mengajar\u0022, title: \u0022Praktikum Basis Data\u0022, detail: \u0022Kelas A \u00B7 Lab Pemrograman 2\u0022, date: \u002217 Feb 2025\u0022, in: \u002212:54\u0022, out: \u002215:33\u0022, status: \u0022Tepat waktu\u0022, tone: \u0022on-time\u0022 },\r\n    { type: \u0022Piket\u0022, title: \u0022Piket Laboratorium\u0022, detail: \u0022Lab Jaringan Komputer\u0022, date: \u002214 Feb 2025\u0022, in: \u002208:17\u0022, out: \u002212:00\u0022, status: \u0022Terlambat\u0022, tone: \u0022late\u0022 }\r\n  ];\r\n\r\n  const announcements = [\r\n    { tag: \u0022PENTING\u0022, date: \u002223 Feb 2025\u0022, title: \u0022Rapat Evaluasi Asisten Laboratorium\u0022, body: \u0022Seluruh asisten diharapkan hadir pada rapat evaluasi tengah semester. Agenda meliputi evaluasi layanan laboratorium, pembagian jadwal, dan pembahasan kebutuhan perangkat.\u0022, author: \u0022Dr. Maya Kusuma\u0022, role: \u0022Koordinator Lab\u0022, color: \u0022coral\u0022 },\r\n    { tag: \u0022INFORMASI\u0022, date: \u002222 Feb 2025\u0022, title: \u0022Pemeliharaan Lab Multimedia\u0022, body: \u0022Pemeliharaan perangkat Lab Multimedia akan dilakukan pada Selasa, 25 Februari pukul 09.00\u201312.00. Mohon pindahkan barang pribadi sebelum kegiatan dimulai.\u0022, author: \u0022Dr. Maya Kusuma\u0022, role: \u0022Koordinator Lab\u0022, color: \u0022blue\u0022 },\r\n    { tag: \u0022JADWAL\u0022, date: \u002220 Feb 2025\u0022, title: \u0022Pengumpulan BAP Bulanan\u0022, body: \u0022Pastikan Berita Acara Praktikum untuk seluruh sesi bulan ini sudah dilengkapi sebelum tanggal 28 Februari.\u0022, author: \u0022Admin Lab\u0022, role: \u0022Administrasi\u0022, color: \u0022purple\u0022 }\r\n  ];\r\n\r\n  const scheduleData = {\r\n    piket: [\r\n      { day: \u0022Senin\u0022, date: \u002224\u0022, shift: \u0022Shift Pagi\u0022, time: \u002208:00 \u2013 12:00\u0022, title: \u0022Piket Laboratorium\u0022, room: \u0022Lab Jaringan Komputer\u0022, people: \u0022Aditya Nugraha, Raka Pratama\u0022, status: \u0022Berlangsung\u0022, tone: \u0022in-progress\u0022, id: \u0022shift-pagi\u0022 },\r\n      { day: \u0022Senin\u0022, date: \u002224\u0022, shift: \u0022Shift Siang\u0022, time: \u002212:00 \u2013 16:00\u0022, title: \u0022Piket Laboratorium\u0022, room: \u0022Lab Jaringan Komputer\u0022, people: \u0022Dina Safitri, Fajar Aji\u0022, s\n\u2026[truncated]",
+        "durationMs": 558
+      }
+    ],
+    "executions": [
+      {
+        "source": "setup[0]",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "args": [
+          "install",
+          "--no-package-lock"
+        ],
+        "cwd": "D:\\My project\\labApp",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": "C:\\Program Files\\nodejs\\node.EXE",
+        "nodeVersion": "v22.17.1",
+        "packageManager": "npm",
+        "packageManagerExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "packageManagerVersion": "10.9.2",
+        "cleanup": {
+          "RootProcessId": 1980,
+          "Completed": true,
+          "ProcessesObserved": 5,
+          "ProcessesTerminated": 0,
+          "Failure": null
+        }
+      },
+      {
+        "source": "tests-pass",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "args": [
+          "test"
+        ],
+        "cwd": "D:\\My project\\labApp",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": "C:\\Program Files\\nodejs\\node.EXE",
+        "nodeVersion": "v22.17.1",
+        "packageManager": "npm",
+        "packageManagerExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "packageManagerVersion": "10.9.2",
+        "cleanup": {
+          "RootProcessId": 17028,
+          "Completed": true,
+          "ProcessesObserved": 8,
+          "ProcessesTerminated": 1,
+          "Failure": null
+        }
+      },
+      {
+        "source": "static-page-serves",
+        "resolvedExecutable": "C:\\Users\\HYPE AMD\\AppData\\Local\\Programs\\Python\\Python311\\python.EXE",
+        "args": [
+          "-m",
+          "http.server",
+          "4173",
+          "--bind",
+          "127.0.0.1"
+        ],
+        "cwd": "D:\\My project\\labApp",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": null,
+        "nodeVersion": null,
+        "packageManager": null,
+        "packageManagerExecutable": null,
+        "packageManagerVersion": null,
+        "cleanup": {
+          "RootProcessId": 16972,
+          "Completed": true,
+          "ProcessesObserved": 2,
+          "ProcessesTerminated": 2,
+          "Failure": null
+        }
+      },
+      {
+        "source": "source-script-serves",
+        "resolvedExecutable": "C:\\Users\\HYPE AMD\\AppData\\Local\\Programs\\Python\\Python311\\python.EXE",
+        "args": [
+          "-m",
+          "http.server",
+          "4173",
+          "--bind",
+          "127.0.0.1"
+        ],
+        "cwd": "D:\\My project\\labApp",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": null,
+        "nodeVersion": null,
+        "packageManager": null,
+        "packageManagerExecutable": null,
+        "packageManagerVersion": null,
+        "cleanup": {
+          "RootProcessId": 1528,
+          "Completed": true,
+          "ProcessesObserved": 2,
+          "ProcessesTerminated": 2,
+          "Failure": null
+        }
+      }
+    ]
+  }
+}
