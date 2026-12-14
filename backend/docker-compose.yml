@@ -16,7 +16,7 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-1}
       UPLOAD_ROOT: /app/private_uploads
     ports:
-      - "127.0.0.1:2045:2045"
+      - "2045:2045"
     volumes:
       - labassist_uploads:/app/private_uploads
     healthcheck:
@@ -25,25 +25,6 @@ services:
       timeout: 5s
       start_period: 15s
       retries: 3
-    networks:
-      - labassist-net
-
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    container_name: labassist-cloudflared
-    restart: unless-stopped
-    command: tunnel --no-autoupdate run
-    environment:
-      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:?Isi CLOUDFLARE_TUNNEL_TOKEN di file .env}"
-    depends_on:
-      backend:
-        condition: service_healthy
-    networks:
-      - labassist-net
 
 volumes:
   labassist_uploads:
-
-networks:
-  labassist-net:
-    driver: bridge
