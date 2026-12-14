@@ -1,8 +1,8 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import * as ImageManipulator from 'expo-image-manipulator';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Image,
   Linking,
@@ -12,23 +12,48 @@ import {
   View,
 } from 'react-native';
 
-import { AppButton, DemoNotice, Page, Panel, ScreenHeading, TextField } from '@/components/labassist-ui';
-import { colors, schedules } from '@/constants/labassist';
+import { ApiError } from '@/api/client';
+import { attendanceApi, scheduleApi } from '@/api/endpoints';
+import { compressPhotoUnderLimit } from '@/api/photo';
+import type { ApiSchedule, BackendScheduleKind } from '@/api/types';
+import { AppButton, Page, Panel, ScreenHeading, TextField } from '@/components/labassist-ui';
+import { colors } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
-import { formatScheduleDate, picketCheckOutChecklist, validateCheckOut } from '@/domain/labassist';
-import type { PicketChecklistItemId } from '@/domain/labassist';
+import {
+  formatScheduleDate,
+  picketCheckOutChecklist,
+  validateCheckOut,
+  type PicketChecklistItemId,
+} from '@/domain/labassist';
 
 export default function AttendanceScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ scheduleId?: string; mode?: string }>();
+  const params = useLocalSearchParams<{ scheduleId?: string; kind?: string; mode?: string }>();
   const evidenceMode = params.mode === 'evidence';
   const scheduleId = typeof params.scheduleId === 'string' ? params.scheduleId : '';
-  const schedule = schedules.find((item) => item.id === scheduleId) ?? schedules[0];
-  const { attendance, completeAttendance, setEvidencePhoto } = useLabAssist();
-  const isCheckOut = !evidenceMode && attendance[schedule.id] === 'Sudah masuk';
+  const paramKind =
+    params.kind === 'picket' || params.kind === 'teaching'
+      ? (params.kind as BackendScheduleKind)
+      : undefined;
+
+  const { selectedSchedule, setEvidencePhoto, bumpDataVersion } = useLabAssist();
+  const [schedule, setSchedule] = useState<ApiSchedule | null>(() => {
+    if (evidenceMode) return null;
+    if (selectedSchedule && (!scheduleId || selectedSchedule.id === scheduleId)) {
+      return selectedSchedule;
+    }
+    return null;
+  });
+  const [loadingSchedule, setLoadingSchedule] = useState(
+    !evidenceMode && !schedule && Boolean(scheduleId),
+  );
+
   const cameraRef = useRef<CameraView>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [photoUri, setPhotoUri] = useState('');
+  const [capturing, setCapturing] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
   const [activityLog, setActivityLog] = useState('');
   const [meetingNumber, setMeetingNumber] = useState('');
   const [topic, setTopic] = useState('');
@@ -45,31 +70,60 @@ export default function AttendanceScreen() {
   const [technicalIssues, setTechnicalIssues] = useState('');
   const [suggestions, setSuggestions] = useState('');
   const [error, setError] = useState('');
-  const isTeaching = schedule.kind === 'Mengajar';
+
+  useEffect(() => {
+    if (evidenceMode || schedule || !scheduleId) {
+      return;
+    }
+    let active = true;
+    (async () => {
+      try {
+        const list = await scheduleApi.list(paramKind ? { kind: paramKind } : undefined);
+        const match = list.find(
+          (item) => item.id === scheduleId && (!paramKind || item.kind === paramKind),
+        );
+        if (active) {
+          setSchedule(match ?? null);
+        }
+      } catch (err) {
+        if (active) {
+          setError(err instanceof ApiError ? err.message : 'Gagal memuat detail jadwal.');
+        }
+      } finally {
+        if (active) {
+          setLoadingSchedule(false);
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [evidenceMode, paramKind, schedule, scheduleId]);
+
+  const isCheckOut = !evidenceMode && schedule?.sessionStatus === 'in_progress';
+  const isTeaching = schedule?.kind === 'teaching';
 
   const capturePhoto = async () => {
+    setCapturing(true);
+    setError('');
     try {
       const picture = await cameraRef.current?.takePictureAsync({ quality: 0.9 });
       if (!picture?.uri) {
         setError('Kamera belum siap. Tunggu pratinjau aktif lalu coba lagi.');
         return;
       }
-      const actions =
-        picture.width > 1080 ? [{ resize: { width: 1080 } }] : [];
-      const compressed = await ImageManipulator.manipulateAsync(picture.uri, actions, {
-        compress: 0.75,
-        format: ImageManipulator.SaveFormat.JPEG,
-      });
-      setPhotoUri(compressed.uri);
-      setError('');
+      const compressedUri = await compressPhotoUnderLimit(picture.uri, picture.width);
+      setPhotoUri(compressedUri);
     } catch (captureError) {
       const message =
         captureError instanceof Error ? captureError.message : 'Foto gagal diambil. Coba lagi.';
       setError(message);
+    } finally {
+      setCapturing(false);
     }
   };
 
-  const submit = () => {
+  const submit = async () => {
     if (!photoUri) {
       setError('Ambil foto langsung dengan kamera sebelum melanjutkan.');
       return;
@@ -79,8 +133,13 @@ export default function AttendanceScreen() {
       router.back();
       return;
     }
+    if (!schedule) {
+      setError('Detail jadwal tidak ditemukan. Kembali lalu pilih jadwal ulang.');
+      return;
+    }
+
     if (isCheckOut) {
-      const validationError = validateCheckOut(schedule.kind, {
+      const validationError = validateCheckOut(isTeaching ? 'Mengajar' : 'Piket', {
         activityLog,
         meetingNumber,
         topic,
@@ -92,20 +151,45 @@ export default function AttendanceScreen() {
       }
     }
 
-    completeAttendance(
-      schedule.id,
-      isCheckOut,
-      isCheckOut && !isTeaching
-        ? { activityLog, checklist: picketChecklist, technicalIssues, suggestions }
-        : undefined,
-    );
-    Alert.alert(
-      'Absensi demo berhasil',
-      isCheckOut
-        ? 'Absen keluar dicatat di sesi aplikasi ini. Foto dan laporan belum diunggah ke server.'
-        : 'Absen masuk dicatat di sesi aplikasi ini. Foto belum diunggah ke server.',
-      [{ text: 'Selesai', onPress: () => router.back() }],
-    );
+    setSubmitting(true);
+    setError('');
+    try {
+      if (!isCheckOut) {
+        const result = await attendanceApi.checkIn(schedule.kind, schedule.id, photoUri);
+        bumpDataVersion();
+        const statusInfo =
+          result.arrivalStatus === 'late' ? 'Status kedatangan: Terlambat' : 'Status kedatangan: Tepat waktu';
+        Alert.alert('Absen masuk berhasil', statusInfo, [
+          { text: 'Selesai', onPress: () => router.back() },
+        ]);
+      } else if (isTeaching) {
+        await attendanceApi.checkOutTeaching(schedule.id, photoUri, {
+          meetingNumber: Number(meetingNumber),
+          topicTaught: topic,
+          studentsPresent: Number(students),
+          labNotes,
+        });
+        bumpDataVersion();
+        Alert.alert('Absen keluar berhasil', 'Berita Acara Praktikum dan foto telah tersimpan.', [
+          { text: 'Selesai', onPress: () => router.back() },
+        ]);
+      } else {
+        await attendanceApi.checkOutPicket(schedule.id, photoUri, {
+          activityLog,
+          checklist: picketChecklist,
+          technicalIssues,
+          suggestions,
+        });
+        bumpDataVersion();
+        Alert.alert('Absen keluar berhasil', 'Log kegiatan piket dan foto telah tersimpan.', [
+          { text: 'Selesai', onPress: () => router.back() },
+        ]);
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Gagal mengirim absensi ke server.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const requestCamera = async () => {
@@ -122,21 +206,39 @@ export default function AttendanceScreen() {
     }
   };
 
+  if (loadingSchedule) {
+    return (
+      <Page>
+        <ScreenHeading
+          eyebrow="PRESENSI LANGSUNG"
+          title="Memuat jadwal..."
+          onBack={() => router.back()}
+        />
+        <ActivityIndicator color={colors.green} style={styles.loader} />
+      </Page>
+    );
+  }
+
   return (
     <Page>
       <ScreenHeading
         eyebrow={evidenceMode ? 'BUKTI PENDUKUNG' : 'PRESENSI LANGSUNG'}
         title={evidenceMode ? 'Foto Bukti' : isCheckOut ? 'Absen Keluar' : 'Absen Masuk'}
-        subtitle={evidenceMode ? 'Ambil foto dokumen pendukung menggunakan kamera.' : `${schedule.title} · ${formatScheduleDate(schedule.date)}`}
+        subtitle={
+          evidenceMode
+            ? 'Ambil foto dokumen pendukung menggunakan kamera.'
+            : schedule
+              ? `${schedule.title}${schedule.className ? ` · ${schedule.className}` : ''} · ${formatScheduleDate(schedule.date)}`
+              : 'Jadwal tidak ditemukan.'
+        }
         onBack={() => router.back()}
       />
-      <DemoNotice>
-        Foto dikompresi di perangkat (maks. lebar 1080 px, JPEG 75%) dan hanya disimpan sementara. Belum ada unggahan backend.
-      </DemoNotice>
 
       <Panel style={styles.cameraPanel}>
         <Text style={styles.cameraTitle}>Verifikasi kehadiran</Text>
-        <Text style={styles.cameraSubtitle}>Kamera langsung aktif. Pemilihan foto dari galeri tidak tersedia.</Text>
+        <Text style={styles.cameraSubtitle}>
+          Kamera langsung aktif. Foto otomatis dikompresi di bawah 500 KB sebelum diunggah.
+        </Text>
         <View style={styles.cameraFrame}>
           {photoUri ? (
             <Image source={{ uri: photoUri }} style={styles.preview} resizeMode="cover" />
@@ -150,7 +252,9 @@ export default function AttendanceScreen() {
             <View style={styles.cameraPlaceholder}>
               <Text style={styles.cameraIcon}>◉</Text>
               <Text style={styles.placeholderTitle}>Kamera belum diaktifkan</Text>
-              <Text style={styles.placeholderText}>Izinkan akses kamera untuk mengambil foto langsung.</Text>
+              <Text style={styles.placeholderText}>
+                Izinkan akses kamera untuk mengambil foto langsung.
+              </Text>
               <AppButton title="Aktifkan kamera" onPress={requestCamera} />
               {permission && !permission.granted && !permission.canAskAgain ? (
                 <Pressable onPress={() => Linking.openSettings()} style={styles.settingsLink}>
@@ -168,36 +272,87 @@ export default function AttendanceScreen() {
         {error ? <Text style={styles.error}>{error}</Text> : null}
         {photoUri ? (
           <View style={styles.buttonRow}>
-            <AppButton title="Ambil ulang" variant="outline" onPress={() => { setPhotoUri(''); setError(''); }} />
-            <AppButton title={evidenceMode ? 'Gunakan foto' : isCheckOut ? 'Selesaikan absensi' : 'Gunakan foto'} onPress={submit} />
+            <AppButton
+              title="Ambil ulang"
+              variant="outline"
+              disabled={submitting}
+              onPress={() => {
+                setPhotoUri('');
+                setError('');
+              }}
+            />
+            <AppButton
+              title={
+                submitting
+                  ? 'Mengunggah...'
+                  : evidenceMode
+                    ? 'Gunakan foto'
+                    : isCheckOut
+                      ? 'Selesaikan absensi'
+                      : 'Kirim absen masuk'
+              }
+              disabled={submitting || (!evidenceMode && !schedule)}
+              onPress={() => void submit()}
+            />
           </View>
         ) : permission?.granted ? (
-          <AppButton title="Ambil foto" onPress={capturePhoto} />
+          <AppButton
+            title={capturing ? 'Memproses foto...' : 'Ambil foto'}
+            disabled={capturing}
+            onPress={() => void capturePhoto()}
+          />
         ) : null}
       </Panel>
 
-      {!evidenceMode ? (
+      {!evidenceMode && schedule ? (
         <Panel style={styles.detailPanel}>
           <Text style={styles.detailTitle}>Detail jadwal</Text>
           <DetailRow label="Aktivitas" value={schedule.title} />
           <DetailRow label="Jadwal" value={`${schedule.startTime}–${schedule.endTime}`} />
           <DetailRow label="Lokasi" value={schedule.location} />
-          <DetailRow label="Toleransi" value="15 menit" />
+          {schedule.className ? <DetailRow label="Kelas" value={schedule.className} /> : null}
+          {schedule.lecturer ? <DetailRow label="Dosen" value={schedule.lecturer} /> : null}
           <Text style={styles.serverNote}>
-            Status keterlambatan produksi harus dihitung menggunakan waktu server.
+            Status keterlambatan dihitung otomatis menggunakan waktu server.
           </Text>
         </Panel>
       ) : null}
 
-      {!evidenceMode && isCheckOut ? (
+      {!evidenceMode && isCheckOut && schedule ? (
         <Panel style={styles.formPanel}>
-          <Text style={styles.detailTitle}>{isTeaching ? 'Berita Acara Praktikum' : 'Log kegiatan piket'}</Text>
+          <Text style={styles.detailTitle}>
+            {isTeaching ? 'Berita Acara Praktikum' : 'Log kegiatan piket'}
+          </Text>
           {isTeaching ? (
             <>
-              <TextField label="Pertemuan ke-" value={meetingNumber} onChangeText={setMeetingNumber} keyboardType="number-pad" placeholder="Contoh: 8" />
-              <TextField label="Materi praktikum" value={topic} onChangeText={setTopic} multiline placeholder="Materi yang disampaikan (minimal 10 karakter)" />
-              <TextField label="Jumlah mahasiswa hadir" value={students} onChangeText={setStudents} keyboardType="number-pad" placeholder="Contoh: 24" />
-              <TextField label="Catatan kendala alat (opsional)" value={labNotes} onChangeText={setLabNotes} multiline placeholder="Catatan jika ada" />
+              <TextField
+                label="Pertemuan ke-"
+                value={meetingNumber}
+                onChangeText={setMeetingNumber}
+                keyboardType="number-pad"
+                placeholder="Contoh: 8"
+              />
+              <TextField
+                label="Materi praktikum"
+                value={topic}
+                onChangeText={setTopic}
+                multiline
+                placeholder="Materi yang disampaikan (minimal 10 karakter)"
+              />
+              <TextField
+                label="Jumlah mahasiswa hadir"
+                value={students}
+                onChangeText={setStudents}
+                keyboardType="number-pad"
+                placeholder="Contoh: 24"
+              />
+              <TextField
+                label="Catatan kendala alat (opsional)"
+                value={labNotes}
+                onChangeText={setLabNotes}
+                multiline
+                placeholder="Catatan jika ada"
+              />
             </>
           ) : (
             <>
@@ -226,7 +381,13 @@ export default function AttendanceScreen() {
                   );
                 })}
               </View>
-              <TextField label="Log kegiatan piket" value={activityLog} onChangeText={setActivityLog} multiline placeholder="Jelaskan kegiatan yang dilakukan (minimal 10 karakter)" />
+              <TextField
+                label="Log kegiatan piket"
+                value={activityLog}
+                onChangeText={setActivityLog}
+                multiline
+                placeholder="Jelaskan kegiatan yang dilakukan (minimal 10 karakter)"
+              />
               <TextField
                 label="Catatan kendala teknis atau alat di lab (opsional)"
                 value={technicalIssues}
@@ -260,6 +421,7 @@ function DetailRow({ label, value }: { label: string; value: string }) {
 }
 
 const styles = StyleSheet.create({
+  loader: { paddingVertical: 32 },
   cameraPanel: { gap: 10 },
   cameraTitle: { color: '#28354A', fontSize: 16, fontWeight: '800' },
   cameraSubtitle: { color: colors.muted, fontSize: 12, lineHeight: 18 },

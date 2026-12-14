@@ -1,0 +1,227 @@
+import type { PicketChecklistItemId } from '@/domain/labassist';
+
+export type UserRole = 'aslab' | 'admin';
+export type UserStatus = 'pending' | 'active' | 'inactive';
+export type BackendScheduleKind = 'picket' | 'teaching';
+export type LeaveType = 'sick' | 'academic' | 'other';
+export type PillTone = 'green' | 'amber' | 'gray' | 'blue';
+
+export type User = {
+  id: number;
+  nim: string;
+  name: string;
+  email: string;
+  phone: string;
+  division: string;
+  role: UserRole;
+  status: UserStatus;
+  createdAt: string;
+};
+
+export type AuthSession = {
+  accessToken: string;
+  refreshToken: string;
+  user: User;
+};
+
+export type ApiSchedule = {
+  id: string;
+  assignmentId: string;
+  kind: BackendScheduleKind;
+  title: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  location: string;
+  className: string | null;
+  lecturer: string | null;
+  semester: string | null;
+  people: string;
+  status: 'scheduled' | 'completed' | 'missed' | 'excused' | string;
+  sessionStatus: 'in_progress' | 'completed' | 'incomplete' | null;
+  arrivalStatus: 'on_time' | 'late' | null;
+};
+
+export type DashboardStats = {
+  picketHours: number;
+  teachingSessions: number;
+  lateCount: number;
+  attendancePercent: number;
+};
+
+export type ApiAnnouncement = {
+  id: string;
+  title: string;
+  content: string;
+  createdAt: string;
+  author: string;
+  role: UserRole | string;
+};
+
+export type DashboardResponse = {
+  today: string;
+  schedules: ApiSchedule[];
+  stats: DashboardStats;
+  announcements: ApiAnnouncement[];
+};
+
+export type AssistantOption = {
+  id: number;
+  nim: string;
+  name: string;
+  division: string;
+};
+
+export type ApiPicketChecklist = {
+  ac_projector_off: boolean;
+  whiteboard_clean: boolean;
+  chairs_tables_neat: boolean;
+  lights_off: boolean;
+  windows_doors_locked: boolean;
+  room_swept: boolean;
+};
+
+export type AttendanceRecord = {
+  id: string;
+  kind: BackendScheduleKind;
+  title: string;
+  detail: string;
+  className: string | null;
+  checkIn: string;
+  checkOut: string | null;
+  arrivalStatus: 'on_time' | 'late' | string;
+  sessionStatus: 'in_progress' | 'completed' | 'incomplete' | string;
+  topic: string | null;
+  studentsPresent: number | null;
+  closingChecklist: ApiPicketChecklist | null;
+  notes: string | null;
+  futureSuggestions: string | null;
+  checkInPhotoUrl: string;
+  checkOutPhotoUrl: string | null;
+};
+
+export type LeaveRequestItem = {
+  id: string;
+  scheduleType: BackendScheduleKind;
+  assignmentId: string;
+  leaveType: LeaveType;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected' | string;
+  createdAt: string;
+};
+
+export type AdminLeaveItem = LeaveRequestItem & {
+  userId: number;
+  name: string;
+  proofPhotoUrl: string;
+};
+
+export type SwapRequestItem = {
+  id: string;
+  requesterId: number;
+  substituteId: number;
+  scheduleType: BackendScheduleKind;
+  requesterAssignmentId: string;
+  substituteAssignmentId: string | null;
+  reason: string;
+  status: 'pending_substitute' | 'pending_admin' | 'approved' | 'rejected' | string;
+  createdAt: string;
+  requesterName: string;
+  substituteName: string;
+};
+
+export type AdminSettings = Record<
+  string,
+  {
+    value: string;
+    updatedAt: string;
+  }
+>;
+
+export function mapPicketChecklistToApi(
+  checklist: Record<PicketChecklistItemId, boolean>,
+): ApiPicketChecklist {
+  return {
+    ac_projector_off: Boolean(checklist.acAndProjectorOff),
+    whiteboard_clean: Boolean(checklist.whiteboardClean),
+    chairs_tables_neat: Boolean(checklist.chairsAndTablesTidy),
+    lights_off: Boolean(checklist.lightsOff),
+    windows_doors_locked: Boolean(checklist.windowsAndDoorsLocked),
+    room_swept: Boolean(checklist.roomSweptAndClean),
+  };
+}
+
+export function mapLeaveTypeToApi(label: string): LeaveType {
+  if (label === 'Sakit') return 'sick';
+  if (label === 'Izin Akademik') return 'academic';
+  return 'other';
+}
+
+export function formatLeaveTypeLabel(type: LeaveType | string): string {
+  if (type === 'sick') return 'Sakit';
+  if (type === 'academic') return 'Izin Akademik';
+  return 'Lainnya';
+}
+
+export function formatScheduleStatus(schedule: Pick<ApiSchedule, 'status' | 'sessionStatus'>): {
+  label: string;
+  tone: PillTone;
+} {
+  if (schedule.sessionStatus === 'completed' || schedule.status === 'completed') {
+    return { label: 'Selesai', tone: 'gray' };
+  }
+  if (schedule.sessionStatus === 'in_progress') {
+    return { label: 'Sudah masuk', tone: 'green' };
+  }
+  if (schedule.status === 'excused') {
+    return { label: 'Izin', tone: 'blue' };
+  }
+  if (schedule.status === 'missed' || schedule.sessionStatus === 'incomplete') {
+    return { label: 'Terlewat', tone: 'amber' };
+  }
+  return { label: 'Terjadwal', tone: 'amber' };
+}
+
+export function formatSwapStatus(status: string): { label: string; tone: PillTone } {
+  if (status === 'approved') return { label: 'Disetujui', tone: 'green' };
+  if (status === 'pending_admin') return { label: 'Menunggu admin', tone: 'blue' };
+  if (status === 'pending_substitute') return { label: 'Menunggu pengganti', tone: 'amber' };
+  return { label: 'Ditolak', tone: 'gray' };
+}
+
+export function formatLeaveStatus(status: string): { label: string; tone: PillTone } {
+  if (status === 'approved') return { label: 'Disetujui', tone: 'green' };
+  if (status === 'pending') return { label: 'Menunggu persetujuan', tone: 'amber' };
+  return { label: 'Ditolak', tone: 'gray' };
+}
+
+export function formatTimestampTime(iso: string | null): string {
+  if (!iso) return '—';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return '—';
+  return parsed.toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Jakarta',
+  });
+}
+
+export function formatIsoDate(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return parsed.toLocaleDateString('id-ID', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Jakarta',
+  });
+}
+
+export function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'LA';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}

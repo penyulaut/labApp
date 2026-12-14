@@ -2,6 +2,8 @@ import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Alert, StyleSheet, Text } from 'react-native';
 
+import { ApiError } from '@/api/client';
+import { authApi } from '@/api/endpoints';
 import { AppButton, ChoiceChips, Page, Panel, ScreenHeading, TextField } from '@/components/labassist-ui';
 import { colors } from '@/constants/labassist';
 
@@ -14,8 +16,9 @@ export default function RegisterScreen() {
   const [division, setDivision] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-  const register = () => {
+  const handleRegister = async () => {
     if (!name.trim() || !nim.trim() || !email.trim() || !phone.trim() || !division) {
       setError('Lengkapi semua biodata sebelum mendaftar.');
       return;
@@ -24,26 +27,104 @@ export default function RegisterScreen() {
       setError('Password minimal 8 karakter.');
       return;
     }
-    Alert.alert(
-      'Pendaftaran diterima',
-      'Akun demo berstatus menunggu verifikasi. Pendaftaran belum disimpan ke server.',
-      [{ text: 'Kembali ke masuk', onPress: () => router.replace('/login') }],
-    );
+    setSubmitting(true);
+    setError('');
+    try {
+      const result = await authApi.register({
+        name: name.trim(),
+        nim: nim.trim(),
+        email: email.trim().toLowerCase(),
+        phone: phone.trim(),
+        division,
+        password,
+      });
+      Alert.alert(
+        'Pendaftaran diterima',
+        result.message || 'Akun terdaftar dan menunggu persetujuan koordinator.',
+        [{ text: 'Kembali ke masuk', onPress: () => router.replace('/login') }],
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Gagal mendaftarkan akun.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
     <Page>
-      <ScreenHeading eyebrow="REGISTRASI ASISTEN" title="Buat akun asisten" subtitle="Akun akan menunggu verifikasi Koordinator Lab." onBack={() => router.back()} />
+      <ScreenHeading
+        eyebrow="REGISTRASI ASISTEN"
+        title="Buat akun asisten"
+        subtitle="Akun akan menunggu verifikasi Koordinator Lab."
+        onBack={() => router.back()}
+      />
       <Panel style={styles.card}>
-        <TextField label="Nama lengkap" value={name} onChangeText={setName} autoCapitalize="words" placeholder="Nama sesuai identitas" />
-        <TextField label="NIM" value={nim} onChangeText={setNim} keyboardType="number-pad" placeholder="Contoh: 2210512048" />
-        <TextField label="Email kampus" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" placeholder="nama@kampus.ac.id" />
-        <TextField label="Nomor WhatsApp" value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder="+62 812..." />
-        <ChoiceChips label="Divisi laboratorium" options={['Jaringan', 'Pemrograman', 'Multimedia']} selected={division} onSelect={setDivision} />
-        <TextField label="Password" value={password} onChangeText={setPassword} secureTextEntry placeholder="Minimal 8 karakter" />
+        <TextField
+          label="Nama lengkap"
+          value={name}
+          onChangeText={(value) => {
+            setName(value);
+            setError('');
+          }}
+          autoCapitalize="words"
+          placeholder="Nama sesuai identitas"
+        />
+        <TextField
+          label="NIM"
+          value={nim}
+          onChangeText={(value) => {
+            setNim(value);
+            setError('');
+          }}
+          keyboardType="number-pad"
+          placeholder="Contoh: 2210512048"
+        />
+        <TextField
+          label="Email kampus"
+          value={email}
+          onChangeText={(value) => {
+            setEmail(value);
+            setError('');
+          }}
+          keyboardType="email-address"
+          autoCapitalize="none"
+          placeholder="nama@kampus.ac.id"
+        />
+        <TextField
+          label="Nomor WhatsApp"
+          value={phone}
+          onChangeText={(value) => {
+            setPhone(value);
+            setError('');
+          }}
+          keyboardType="phone-pad"
+          placeholder="+62 812..."
+        />
+        <ChoiceChips
+          label="Divisi laboratorium"
+          options={['Jaringan', 'Pemrograman', 'Multimedia']}
+          selected={division}
+          onSelect={(value) => {
+            setDivision(value);
+            setError('');
+          }}
+        />
+        <TextField
+          label="Password"
+          value={password}
+          onChangeText={(value) => {
+            setPassword(value);
+            setError('');
+          }}
+          secureTextEntry
+          placeholder="Minimal 8 karakter"
+        />
         {error ? <Text style={styles.error}>{error}</Text> : null}
-        <AppButton title="Daftar akun" onPress={register} />
-        <Text style={styles.note}>Data pendaftaran tidak dikirim atau disimpan ke server.</Text>
+        <AppButton
+          title={submitting ? 'Mendaftar...' : 'Daftar akun'}
+          disabled={submitting}
+          onPress={handleRegister}
+        />
       </Panel>
     </Page>
   );
@@ -51,6 +132,5 @@ export default function RegisterScreen() {
 
 const styles = StyleSheet.create({
   card: { gap: 14 },
-  error: { color: colors.red, fontSize: 12 },
-  note: { color: colors.softMuted, fontSize: 10, textAlign: 'center' },
+  error: { color: colors.red, fontSize: 12, lineHeight: 17 },
 });

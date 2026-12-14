@@ -1,0 +1,301 @@
+import type { PicketCheckOutReport } from '@/domain/labassist';
+
+import { apiRequest, appendPhotoToFormData } from './client';
+import {
+  mapPicketChecklistToApi,
+  type AdminLeaveItem,
+  type AdminSettings,
+  type ApiAnnouncement,
+  type ApiSchedule,
+  type AssistantOption,
+  type AttendanceRecord,
+  type AuthSession,
+  type BackendScheduleKind,
+  type DashboardResponse,
+  type LeaveRequestItem,
+  type LeaveType,
+  type SwapRequestItem,
+  type User,
+} from './types';
+
+export const authApi = {
+  login(input: { identity: string; password: string }) {
+    return apiRequest<AuthSession>('/auth/login', {
+      method: 'POST',
+      body: input,
+      auth: false,
+    });
+  },
+  register(input: {
+    name: string;
+    nim: string;
+    email: string;
+    phone: string;
+    division: string;
+    password: string;
+  }) {
+    return apiRequest<{ id: string; message: string }>('/auth/register', {
+      method: 'POST',
+      body: input,
+      auth: false,
+    });
+  },
+  logout(refreshToken: string | null) {
+    return apiRequest<{ message: string }>('/auth/logout', {
+      method: 'POST',
+      body: refreshToken ? { refreshToken } : {},
+    });
+  },
+  forgotPassword(email: string) {
+    return apiRequest<{ message: string; resetToken?: string }>('/auth/forgot-password', {
+      method: 'POST',
+      body: { email },
+      auth: false,
+    });
+  },
+  resetPassword(input: { token: string; password: string }) {
+    return apiRequest<{ message: string }>('/auth/reset-password', {
+      method: 'POST',
+      body: input,
+      auth: false,
+    });
+  },
+  me() {
+    return apiRequest<User>('/me');
+  },
+  changePassword(input: { currentPassword: string; newPassword: string }) {
+    return apiRequest<{ message: string }>('/me/password', {
+      method: 'PATCH',
+      body: input,
+    });
+  },
+};
+
+export const dashboardApi = {
+  get() {
+    return apiRequest<DashboardResponse>('/dashboard');
+  },
+};
+
+export type CreateSchedulePayload =
+  | {
+      kind: 'picket';
+      date: string;
+      roomName: string;
+      assistantIds: number[];
+    }
+  | {
+      kind: 'teaching';
+      date: string;
+      roomName: string;
+      assistantIds: number[];
+      courseName: string;
+      className: string;
+      startTime: string;
+      endTime: string;
+      lecturerName: string;
+      semester: string;
+    };
+
+export const scheduleApi = {
+  list(params?: { kind?: BackendScheduleKind; startDate?: string; endDate?: string }) {
+    return apiRequest<ApiSchedule[]>('/schedules', { query: params });
+  },
+  create(payload: CreateSchedulePayload) {
+    return apiRequest<{ id: string; message: string }>('/schedules', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+  remove(kind: BackendScheduleKind, id: string) {
+    return apiRequest<{ message: string }>(`/schedules/${kind}/${id}`, {
+      method: 'DELETE',
+    });
+  },
+};
+
+export const announcementApi = {
+  list() {
+    return apiRequest<ApiAnnouncement[]>('/announcements');
+  },
+  create(payload: { title: string; content: string }) {
+    return apiRequest<{ id: string; title: string; content: string }>('/announcements', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+  remove(id: string) {
+    return apiRequest<{ message: string }>(`/announcements/${id}`, {
+      method: 'DELETE',
+    });
+  },
+};
+
+export const assistantApi = {
+  list() {
+    return apiRequest<AssistantOption[]>('/users/assistants');
+  },
+};
+
+export const attendanceApi = {
+  async checkIn(kind: BackendScheduleKind, scheduleId: string, photoUri: string) {
+    const formData = new FormData();
+    formData.append('scheduleId', scheduleId);
+    await appendPhotoToFormData(formData, 'photo', photoUri);
+    return apiRequest<{
+      id: string;
+      sessionStatus: string;
+      arrivalStatus: string;
+      idempotent?: boolean;
+    }>(`/attendances/${kind}/check-in`, {
+      method: 'POST',
+      formData,
+    });
+  },
+  async checkOutPicket(scheduleId: string, photoUri: string, report: PicketCheckOutReport) {
+    const formData = new FormData();
+    formData.append('scheduleId', scheduleId);
+    formData.append('activityLog', report.activityLog.trim());
+    formData.append('closingChecklist', JSON.stringify(mapPicketChecklistToApi(report.checklist)));
+    formData.append('technicalIssueNotes', report.technicalIssues.trim());
+    formData.append('futureSuggestions', report.suggestions.trim());
+    await appendPhotoToFormData(formData, 'photo', photoUri);
+    return apiRequest<{ id: string; sessionStatus: string; idempotent?: boolean }>(
+      '/attendances/picket/check-out',
+      {
+        method: 'POST',
+        formData,
+      },
+    );
+  },
+  async checkOutTeaching(
+    scheduleId: string,
+    photoUri: string,
+    report: {
+      meetingNumber: number;
+      topicTaught: string;
+      studentsPresent: number;
+      labNotes: string;
+    },
+  ) {
+    const formData = new FormData();
+    formData.append('scheduleId', scheduleId);
+    formData.append('meetingNumber', String(report.meetingNumber));
+    formData.append('topicTaught', report.topicTaught.trim());
+    formData.append('studentsPresent', String(report.studentsPresent));
+    formData.append('labNotes', report.labNotes.trim());
+    await appendPhotoToFormData(formData, 'photo', photoUri);
+    return apiRequest<{ id: string; sessionStatus: string; idempotent?: boolean }>(
+      '/attendances/teaching/check-out',
+      {
+        method: 'POST',
+        formData,
+      },
+    );
+  },
+  list(params?: { kind?: BackendScheduleKind; month?: number; year?: number }) {
+    return apiRequest<AttendanceRecord[]>('/attendances', { query: params });
+  },
+  stats() {
+    return apiRequest<{
+      picketHours: number;
+      teachingSessions: number;
+      lateCount: number;
+      incompleteCount: number;
+    }>('/stats');
+  },
+};
+
+export const leaveApi = {
+  list() {
+    return apiRequest<LeaveRequestItem[]>('/leaves');
+  },
+  async create(input: {
+    scheduleType: BackendScheduleKind;
+    assignmentId: string;
+    leaveType: LeaveType;
+    reason: string;
+    photoUri: string;
+  }) {
+    const formData = new FormData();
+    formData.append('scheduleType', input.scheduleType);
+    formData.append('assignmentId', input.assignmentId);
+    formData.append('leaveType', input.leaveType);
+    formData.append('reason', input.reason.trim());
+    await appendPhotoToFormData(formData, 'photo', input.photoUri);
+    return apiRequest<{ id: string; status: string }>('/leaves', {
+      method: 'POST',
+      formData,
+    });
+  },
+};
+
+export const swapApi = {
+  list() {
+    return apiRequest<SwapRequestItem[]>('/swaps');
+  },
+  create(input: {
+    scheduleType: BackendScheduleKind;
+    requesterAssignmentId: string;
+    substituteId: number;
+    reason: string;
+  }) {
+    return apiRequest<{ id: string; status: string }>('/swaps', {
+      method: 'POST',
+      body: {
+        ...input,
+        reason: input.reason.trim(),
+      },
+    });
+  },
+  substituteDecision(id: string, approve: boolean) {
+    return apiRequest<{ status: string }>(`/swaps/${id}/substitute-decision`, {
+      method: 'PATCH',
+      body: { approve },
+    });
+  },
+};
+
+export const adminApi = {
+  listUsers(status?: 'pending' | 'active' | 'inactive') {
+    return apiRequest<User[]>('/admin/users', { query: { status } });
+  },
+  updateUserStatus(id: number, status: 'active' | 'inactive') {
+    return apiRequest<{ status: string }>(`/admin/users/${id}/status`, {
+      method: 'PATCH',
+      body: { status },
+    });
+  },
+  listLeaves() {
+    return apiRequest<AdminLeaveItem[]>('/admin/leaves');
+  },
+  decideLeave(id: string, approve: boolean) {
+    return apiRequest<{ status: string }>(`/admin/leaves/${id}/decision`, {
+      method: 'PATCH',
+      body: { approve },
+    });
+  },
+  listSwaps() {
+    return apiRequest<SwapRequestItem[]>('/admin/swaps');
+  },
+  decideSwap(id: string, approve: boolean) {
+    return apiRequest<{ status: string }>(`/admin/swaps/${id}/decision`, {
+      method: 'PATCH',
+      body: { approve },
+    });
+  },
+  getSettings() {
+    return apiRequest<AdminSettings>('/admin/settings');
+  },
+  updateSettings(payload: {
+    picket_tolerance_minutes?: number;
+    teaching_tolerance_minutes?: number;
+    early_checkin_window_minutes?: number;
+    reminder_before_minutes?: number;
+  }) {
+    return apiRequest<Record<string, number>>('/admin/settings', {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+};

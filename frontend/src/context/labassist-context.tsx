@@ -1,17 +1,35 @@
-import { createContext, PropsWithChildren, useContext, useMemo, useState } from 'react';
+import {
+  createContext,
+  PropsWithChildren,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
 
-import type { PicketCheckOutReport } from '@/domain/labassist';
-
-type AttendanceState = Record<string, 'Sudah masuk' | 'Selesai'>;
+import {
+  clearAuthTokens,
+  getAccessToken,
+  getRefreshToken,
+  initAuthTokens,
+  setAuthTokens,
+  setOnUnauthorized,
+} from '@/api/client';
+import { authApi } from '@/api/endpoints';
+import type { ApiSchedule, User } from '@/api/types';
 
 type LabAssistContextValue = {
-  attendance: AttendanceState;
-  picketCheckOutReports: Record<string, PicketCheckOutReport>;
-  completeAttendance: (
-    scheduleId: string,
-    isCheckOut: boolean,
-    picketReport?: PicketCheckOutReport,
-  ) => void;
+  user: User | null;
+  accessToken: string | null;
+  isHydrating: boolean;
+  login: (identity: string, password: string) => Promise<User>;
+  logout: () => Promise<void>;
+  refreshUser: () => Promise<User | null>;
+  dataVersion: number;
+  bumpDataVersion: () => void;
+  selectedSchedule: ApiSchedule | null;
+  setSelectedSchedule: (schedule: ApiSchedule | null) => void;
   evidencePhoto: string | null;
   setEvidencePhoto: (uri: string | null) => void;
 };
@@ -19,36 +37,119 @@ type LabAssistContextValue = {
 const LabAssistContext = createContext<LabAssistContextValue | null>(null);
 
 export function LabAssistProvider({ children }: PropsWithChildren) {
-  const [attendance, setAttendance] = useState<AttendanceState>({ 'piket-senin': 'Sudah masuk' });
-  const [picketCheckOutReports, setPicketCheckOutReports] = useState<
-    Record<string, PicketCheckOutReport>
-  >({});
+  const [user, setUser] = useState<User | null>(null);
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [isHydrating, setIsHydrating] = useState(true);
+  const [dataVersion, setDataVersion] = useState(0);
+  const [selectedSchedule, setSelectedSchedule] = useState<ApiSchedule | null>(null);
   const [evidencePhoto, setEvidencePhoto] = useState<string | null>(null);
+
+  const bumpDataVersion = useCallback(() => {
+    setDataVersion((current) => current + 1);
+  }, []);
+
+  useEffect(() => {
+    setOnUnauthorized(() => {
+      setUser(null);
+      setAccessToken(null);
+      setSelectedSchedule(null);
+    });
+
+    let active = true;
+    (async () => {
+      try {
+        const stored = await initAuthTokens();
+        if (!stored.accessToken && !stored.refreshToken) {
+          return;
+        }
+        const me = await authApi.me();
+        if (active) {
+          setUser(me);
+          setAccessToken(getAccessToken());
+        }
+      } catch {
+        await clearAuthTokens();
+        if (active) {
+          setUser(null);
+          setAccessToken(null);
+        }
+      } finally {
+        if (active) {
+          setIsHydrating(false);
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+      setOnUnauthorized(null);
+    };
+  }, []);
+
+  const login = useCallback(async (identity: string, password: string) => {
+    const session = await authApi.login({ identity: identity.trim(), password });
+    await setAuthTokens(session.accessToken, session.refreshToken);
+    setUser(session.user);
+    setAccessToken(session.accessToken);
+    setDataVersion((current) => current + 1);
+    return session.user;
+  }, []);
+
+  const logout = useCallback(async () => {
+    const refreshToken = getRefreshToken();
+    try {
+      if (getAccessToken()) {
+        await authApi.logout(refreshToken);
+      }
+    } catch {
+      // Ignore network/token errors during logout; clear local session regardless.
+    } finally {
+      await clearAuthTokens();
+      setUser(null);
+      setAccessToken(null);
+      setSelectedSchedule(null);
+      setEvidencePhoto(null);
+    }
+  }, []);
+
+  const refreshUser = useCallback(async () => {
+    try {
+      const me = await authApi.me();
+      setUser(me);
+      setAccessToken(getAccessToken());
+      return me;
+    } catch {
+      return null;
+    }
+  }, []);
 
   const value = useMemo(
     () => ({
-      attendance,
-      picketCheckOutReports,
+      user,
+      accessToken,
+      isHydrating,
+      login,
+      logout,
+      refreshUser,
+      dataVersion,
+      bumpDataVersion,
+      selectedSchedule,
+      setSelectedSchedule,
       evidencePhoto,
       setEvidencePhoto,
-      completeAttendance: (
-        scheduleId: string,
-        isCheckOut: boolean,
-        picketReport?: PicketCheckOutReport,
-      ) => {
-        setAttendance((current) => ({
-          ...current,
-          [scheduleId]: isCheckOut ? 'Selesai' : 'Sudah masuk',
-        }));
-        if (isCheckOut && picketReport) {
-          setPicketCheckOutReports((current) => ({
-            ...current,
-            [scheduleId]: picketReport,
-          }));
-        }
-      },
     }),
-    [attendance, evidencePhoto, picketCheckOutReports],
+    [
+      accessToken,
+      bumpDataVersion,
+      dataVersion,
+      evidencePhoto,
+      isHydrating,
+      login,
+      logout,
+      refreshUser,
+      selectedSchedule,
+      user,
+    ],
   );
 
   return <LabAssistContext.Provider value={value}>{children}</LabAssistContext.Provider>;
