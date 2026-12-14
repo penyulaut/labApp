@@ -1,6 +1,7 @@
 import type { PicketCheckOutReport } from '@/domain/labassist';
 
-import { apiRequest, appendPhotoToFormData } from './client';
+import { apiRequest } from './client';
+import { appendPhotoToFormData } from './photo-upload';
 import {
   mapPicketChecklistToApi,
   type AdminLeaveItem,
@@ -259,6 +260,31 @@ export const swapApi = {
 export const adminApi = {
   listUsers(status?: 'pending' | 'active' | 'inactive') {
     return apiRequest<User[]>('/admin/users', { query: { status } });
+  },
+  createUser(input: {
+    name: string;
+    nim: string;
+    email: string;
+    phone: string;
+    division: string;
+    status: User['status'];
+    password: string;
+  }) {
+    return apiRequest<User>('/admin/users', { method: 'POST', body: input });
+  },
+  updateUser(id: number, input: {
+    name: string;
+    nim: string;
+    email: string;
+    phone: string;
+    division: string;
+    status: User['status'];
+    password?: string;
+  }) {
+    return apiRequest<User>(`/admin/users/${id}`, { method: 'PATCH', body: input });
+  },
+  deleteUser(id: number) {
+    return apiRequest<{ message: string }>(`/admin/users/${id}`, { method: 'DELETE' });
   },
   updateUserStatus(id: number, status: 'active' | 'inactive') {
     return apiRequest<{ status: string }>(`/admin/users/${id}/status`, {

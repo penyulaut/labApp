@@ -1,5 +1,3 @@
-import { Platform } from 'react-native';
-
 import { API_BASE_URL } from './config';
 import { clearStoredTokens, getStoredTokens, saveStoredTokens } from './storage';
 import type { AuthSession } from './types';
@@ -198,23 +196,4 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   return (payload?.data as T) ?? (undefined as T);
-}
-
-export async function appendPhotoToFormData(
-  formData: FormData,
-  fieldName: string,
-  uri: string,
-): Promise<void> {
-  if (Platform.OS === 'web') {
-    const response = await fetch(uri);
-    const blob = await response.blob();
-    formData.append(fieldName, blob, 'photo.jpg');
-    return;
-  }
-
-  formData.append(fieldName, {
-    uri,
-    name: 'photo.jpg',
-    type: 'image/jpeg',
-  } as unknown as Blob);
 }

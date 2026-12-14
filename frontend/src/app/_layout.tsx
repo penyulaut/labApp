@@ -24,12 +24,17 @@ function AuthGate() {
       return;
     }
 
+    if (user?.role === 'admin' && rootSegment !== 'admin') {
+      router.replace('/admin');
+      return;
+    }
+
     if (user && (rootSegment === 'login' || rootSegment === 'register')) {
       router.replace('/(tabs)');
       return;
     }
 
-    if (user && rootSegment === 'admin' && user.role !== 'admin') {
+    if (user?.role !== 'admin' && rootSegment === 'admin') {
       router.replace('/(tabs)');
     }
   }, [isHydrating, rootSegment, router, user]);
@@ -52,7 +57,7 @@ function AuthGate() {
       <Stack.Screen name="announcements" options={{ presentation: 'modal' }} />
       <Stack.Screen name="swap" options={{ presentation: 'modal' }} />
       <Stack.Screen name="leave" options={{ presentation: 'modal' }} />
-      <Stack.Screen name="admin" options={{ presentation: 'modal' }} />
+      <Stack.Screen name="admin" />
     </Stack>
   );
 }

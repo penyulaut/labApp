@@ -9,8 +9,8 @@ import { authenticate, requireAdmin } from './middleware.js';
 import { createOpaqueToken, hashToken, signAccessToken } from './security.js';
 import { readPrivatePhoto, removePrivatePhoto, savePhoto } from './storage.js';
 import {
-  dateSchema, idSchema, picketCheckOutSchema, registerSchema, teachingCheckOutSchema,
-  timeSchema, validateBody, validateScheduleTime,
+  createAssistantSchema, dateSchema, idSchema, picketCheckOutSchema, registerSchema,
+  teachingCheckOutSchema, timeSchema, updateAssistantSchema, validateBody, validateScheduleTime,
 } from './validation.js';
 
 export const apiRouter = Router();
@@ -739,11 +739,68 @@ apiRouter.get('/admin/users', requireAdmin, asyncRoute(async (req, res) => {
   const status = z.enum(['pending', 'active', 'inactive']).optional().parse(req.query.status);
   const rows = await query(
     `SELECT id, nim, name, email, phone, division, role, status, created_at
-     FROM users WHERE deleted_at IS NULL ${status ? 'AND status = ?' : ''}
-     ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC`,
+     FROM users WHERE deleted_at IS NULL AND role = 'aslab' ${status ? 'AND status = ?' : ''}
+     ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, created_at DESC`,
     status ? [status] : [],
   );
   json(res, rows.map(userPublic));
+}));
+
+apiRouter.post('/admin/users', requireAdmin, asyncRoute(async (req, res) => {
+  const input = validateBody(createAssistantSchema, req.body);
+  const passwordHash = await bcrypt.hash(input.password, 12);
+  const rows = await query(
+    `INSERT INTO users (nim, name, email, password_hash, phone, division, role, status)
+     VALUES (?, ?, ?, ?, ?, ?, 'aslab', ?) RETURNING id, nim, name, email, phone, division, role, status, created_at`,
+    [input.nim, input.name, input.email, passwordHash, input.phone, input.division, input.status],
+  );
+  json(res, userPublic(rows[0]), 201);
+}));
+
+apiRouter.patch('/admin/users/:id', requireAdmin, asyncRoute(async (req, res) => {
+  const input = validateBody(updateAssistantSchema, req.body);
+  const id = idSchema.parse(req.params.id);
+  const passwordHash = input.password ? await bcrypt.hash(input.password, 12) : null;
+  const user = await inTransaction(async (connection) => {
+    const [existing] = await connection.execute(
+      `SELECT id FROM users WHERE id = ? AND role = 'aslab' AND deleted_at IS NULL FOR UPDATE`,
+      [id],
+    );
+    if (!existing[0]) throw new HttpError(404, 'Akun asisten tidak ditemukan.', 'USER_NOT_FOUND');
+    const [rows] = await connection.execute(
+      `UPDATE users SET nim = ?, name = ?, email = ?, phone = ?, division = ?,
+        status = ?, password_hash = COALESCE(?, password_hash), auth_version = auth_version + 1
+       WHERE id = ? AND role = 'aslab' AND deleted_at IS NULL
+       RETURNING id, nim, name, email, phone, division, role, status, created_at`,
+      [input.nim, input.name, input.email, input.phone, input.division, input.status, passwordHash, id],
+    );
+    await connection.execute(
+      `UPDATE user_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL`,
+      [id],
+    );
+    return rows[0];
+  });
+  json(res, userPublic(user));
+}));
+
+apiRouter.delete('/admin/users/:id', requireAdmin, asyncRoute(async (req, res) => {
+  const id = idSchema.parse(req.params.id);
+  await inTransaction(async (connection) => {
+    const [users] = await connection.execute(
+      `SELECT id FROM users WHERE id = ? AND role = 'aslab' AND deleted_at IS NULL FOR UPDATE`,
+      [id],
+    );
+    if (!users[0]) throw new HttpError(404, 'Akun asisten tidak ditemukan.', 'USER_NOT_FOUND');
+    await connection.execute(
+      `UPDATE users SET status = 'inactive', deleted_at = NOW(), auth_version = auth_version + 1 WHERE id = ?`,
+      [id],
+    );
+    await connection.execute(
+      `UPDATE user_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL`,
+      [id],
+    );
+  });
+  json(res, { message: 'Akun asisten dihapus dan sesi aktif telah dicabut.' });
 }));
 
 apiRouter.patch('/admin/users/:id/status', requireAdmin, asyncRoute(async (req, res) => {
