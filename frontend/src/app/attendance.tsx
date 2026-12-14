@@ -186,7 +186,7 @@ export default function AttendanceScreen() {
         ]);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Gagal mengirim absensi ke server.');
+      setError(err instanceof Error ? err.message : 'Gagal mengirim absensi ke server.');
     } finally {
       setSubmitting(false);
     }

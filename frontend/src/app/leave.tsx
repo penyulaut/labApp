@@ -113,7 +113,7 @@ export default function LeaveScreen() {
         `${leaveType} · ${selectedSchedule.title} berhasil dikirim dan menunggu persetujuan koordinator.`,
       );
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Gagal mengirim pengajuan izin.');
+      setError(err instanceof Error ? err.message : 'Gagal mengirim pengajuan izin.');
     } finally {
       setSubmitting(false);
     }
