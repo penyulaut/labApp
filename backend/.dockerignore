@@ -1,0 +1,13 @@
+node_modules
+.env
+.env.*
+!.env.example
+private_uploads
+test
+*.log
+.git
+.gitignore
+README.md
+DEPLOY_DOCKER.md
+docker-compose.yml
+Dockerfile

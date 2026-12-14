@@ -1,0 +1,47 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: labassist-backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 2045
+      TZ: Asia/Jakarta
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      UPLOAD_ROOT: /app/private_uploads
+    ports:
+      - "127.0.0.1:2045:2045"
+    volumes:
+      - labassist_uploads:/app/private_uploads
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:2045/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    networks:
+      - labassist-net
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: labassist-cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:?Isi CLOUDFLARE_TUNNEL_TOKEN di file .env}"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - labassist-net
+
+volumes:
+  labassist_uploads:
+
+networks:
+  labassist-net:
+    driver: bridge

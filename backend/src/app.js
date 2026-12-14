@@ -11,6 +11,10 @@ const app = express();
 const allowedOrigins = (process.env.API_ORIGINS || '').split(',').map((item) => item.trim()).filter(Boolean);
 
 app.disable('x-powered-by');
+const trustProxy = process.env.TRUST_PROXY;
+if (trustProxy) {
+  app.set('trust proxy', /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy === 'true' ? true : trustProxy);
+}
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'same-site' } }));
 app.use(cors({
   origin(origin, callback) {
