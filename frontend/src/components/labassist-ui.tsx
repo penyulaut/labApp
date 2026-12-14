@@ -1,6 +1,7 @@
 import { PropsWithChildren, ReactNode } from 'react';
 import {
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleProp,
   StyleSheet,
@@ -14,12 +15,29 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { colors } from '@/constants/labassist';
 
-export function Page({ children }: PropsWithChildren) {
+export function Page({
+  children,
+  refreshing,
+  onRefresh,
+}: PropsWithChildren<{
+  refreshing?: boolean;
+  onRefresh?: () => void;
+}>) {
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       <ScrollView
         contentContainerStyle={styles.page}
         keyboardShouldPersistTaps="handled"
+        refreshControl={
+          onRefresh ? (
+            <RefreshControl
+              refreshing={Boolean(refreshing)}
+              onRefresh={onRefresh}
+              tintColor={colors.green}
+              colors={[colors.green]}
+            />
+          ) : undefined
+        }
         showsVerticalScrollIndicator={false}>
         {children}
       </ScrollView>

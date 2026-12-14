@@ -1,94 +1,162 @@
-import { useRouter } from 'expo-router';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { AppButton, Avatar, BrandHeader, DemoNotice, Page, Panel, SectionTitle, StatusPill } from '@/components/labassist-ui';
-import { colors, schedules } from '@/constants/labassist';
+import { ApiError } from '@/api/client';
+import { dashboardApi } from '@/api/endpoints';
+import {
+  formatIsoDate,
+  formatScheduleStatus,
+  getInitials,
+  type DashboardResponse,
+} from '@/api/types';
+import {
+  AppButton,
+  Avatar,
+  BrandHeader,
+  Page,
+  Panel,
+  SectionTitle,
+  StatusPill,
+} from '@/components/labassist-ui';
+import { colors } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
-import { getScheduleWeekday } from '@/domain/labassist';
-
-const todaySchedules = schedules.filter(
-  (item) => getScheduleWeekday(item.date) === 'Senin' && item.people.includes('Aditya Nugraha'),
-);
 
 export default function DashboardScreen() {
   const router = useRouter();
-  const { attendance } = useLabAssist();
+  const { user, setSelectedSchedule } = useLabAssist();
+  const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState('');
+
+  const loadDashboard = useCallback(async (isRefresh = false) => {
+    if (isRefresh) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+    setError('');
+    try {
+      const data = await dashboardApi.get();
+      setDashboard(data);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Gagal memuat ringkasan dashboard.');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!user) return;
+      void loadDashboard(false);
+    }, [loadDashboard, user]),
+  );
+
+  const firstName = user?.name.trim().split(/\s+/)[0] || 'Asisten';
+  const stats = dashboard?.stats ?? {
+    picketHours: 0,
+    teachingSessions: 0,
+    lateCount: 0,
+    attendancePercent: 0,
+  };
+  const todaySchedules = dashboard?.schedules ?? [];
+  const latestAnnouncement = dashboard?.announcements?.[0] ?? null;
 
   return (
-    <Page>
+    <Page refreshing={refreshing} onRefresh={() => void loadDashboard(true)}>
       <BrandHeader
-        onNotifications={() =>
-          Alert.alert('Notifikasi', 'Pengingat: Praktikum Basis Data dimulai pukul 13:00.')
-        }
+        onNotifications={() => {
+          const nextSchedule = todaySchedules.find((item) => item.status === 'scheduled');
+          Alert.alert(
+            'Pengingat Hari Ini',
+            nextSchedule
+              ? `${nextSchedule.title} pukul ${nextSchedule.startTime}–${nextSchedule.endTime} di ${nextSchedule.location}.`
+              : 'Tidak ada jadwal aktif yang tersisa untuk hari ini.',
+          );
+        }}
       />
 
       <View style={styles.welcome}>
-        <Text style={styles.eyebrow}>RINGKASAN HARIAN · DATA CONTOH</Text>
-        <Text style={styles.greeting}>Selamat pagi, Aditya ✦</Text>
+        <Text style={styles.eyebrow}>RINGKASAN HARIAN</Text>
+        <Text style={styles.greeting}>Halo, {firstName} ✦</Text>
         <Text style={styles.subtitle}>Berikut ringkasan aktivitas laboratoriummu.</Text>
       </View>
 
-      <DemoNotice>
-        Data contoh untuk pratinjau frontend. Jadwal dan absensi belum tersambung ke server.
-      </DemoNotice>
+      {error ? (
+        <Panel style={styles.errorPanel}>
+          <Text style={styles.errorText}>{error}</Text>
+          <AppButton compact variant="outline" title="Coba lagi" onPress={() => void loadDashboard(false)} />
+        </Panel>
+      ) : null}
 
       <View style={styles.statGrid}>
-        <StatCard label="Total Jam Piket" value="24" unit="jam" tone="green" foot="bulan ini" />
-        <StatCard label="Sesi Mengajar" value="8" unit="sesi" tone="purple" foot="bulan ini" />
-        <StatCard label="Keterlambatan" value="1" unit="kali" tone="amber" foot="bulan ini" />
-        <StatCard label="Kehadiran" value="96" unit="%" tone="blue" foot="sangat baik" />
+        <StatCard label="Total Jam Piket" value={String(stats.picketHours)} unit="jam" tone="green" foot="bulan ini" />
+        <StatCard label="Sesi Mengajar" value={String(stats.teachingSessions)} unit="sesi" tone="purple" foot="bulan ini" />
+        <StatCard label="Keterlambatan" value={String(stats.lateCount)} unit="kali" tone="amber" foot="bulan ini" />
+        <StatCard label="Kehadiran" value={String(stats.attendancePercent)} unit="%" tone="blue" foot="bulan ini" />
       </View>
 
       <Panel style={styles.schedulePanel}>
         <SectionTitle
           title="Jadwal Hari Ini"
-          subtitle="Aktivitas yang perlu diselesaikan"
+          subtitle={dashboard?.today ? `Tanggal ${dashboard.today}` : 'Aktivitas yang perlu diselesaikan'}
           action={
             <Pressable onPress={() => router.push('/schedule')}>
               <Text style={styles.link}>Semua jadwal</Text>
             </Pressable>
           }
         />
-        <View style={styles.scheduleList}>
-          {todaySchedules.map((item) => {
-            const state = attendance[item.id];
-            const checkedIn = state === 'Sudah masuk';
-            const completed = state === 'Selesai';
-            return (
-              <View key={item.id} style={styles.scheduleItem}>
-                <View style={styles.timeColumn}>
-                  <Text style={styles.startTime}>{item.startTime}</Text>
-                  <Text style={styles.endTime}>{item.endTime}</Text>
-                </View>
-                <View style={styles.scheduleCopy}>
-                  <View style={styles.titleLine}>
-                    <Text style={styles.scheduleTitle}>{item.title}</Text>
-                    <StatusPill
-                      label={state || item.status}
-                      tone={checkedIn ? 'green' : completed ? 'gray' : 'amber'}
-                    />
+        {loading && !dashboard ? (
+          <ActivityIndicator color={colors.green} style={styles.loader} />
+        ) : todaySchedules.length ? (
+          <View style={styles.scheduleList}>
+            {todaySchedules.map((item) => {
+              const pill = formatScheduleStatus(item);
+              const checkedIn = item.sessionStatus === 'in_progress';
+              const completed = item.sessionStatus === 'completed' || item.status === 'completed';
+              const canAttend = item.status === 'scheduled' && !completed;
+              return (
+                <View key={`${item.kind}-${item.assignmentId}`} style={styles.scheduleItem}>
+                  <View style={styles.timeColumn}>
+                    <Text style={styles.startTime}>{item.startTime}</Text>
+                    <Text style={styles.endTime}>{item.endTime}</Text>
                   </View>
-                  <Text style={styles.scheduleDetail}>{item.location}</Text>
-                  <Text style={styles.people}>{item.people}</Text>
-                  {completed ? (
-                    <Text style={styles.completed}>✓ Absensi selesai</Text>
-                  ) : (
-                    <AppButton
-                      compact
-                      title={checkedIn ? 'Absen keluar' : 'Absen masuk'}
-                      onPress={() =>
-                        router.push({
-                          pathname: '/attendance',
-                          params: { scheduleId: item.id },
-                        })
-                      }
-                    />
-                  )}
+                  <View style={styles.scheduleCopy}>
+                    <View style={styles.titleLine}>
+                      <Text style={styles.scheduleTitle}>
+                        {item.title}
+                        {item.className ? ` · ${item.className}` : ''}
+                      </Text>
+                      <StatusPill label={pill.label} tone={pill.tone} />
+                    </View>
+                    <Text style={styles.scheduleDetail}>{item.location}</Text>
+                    {item.people ? <Text style={styles.people}>{item.people}</Text> : null}
+                    {completed ? (
+                      <Text style={styles.completed}>✓ Absensi selesai</Text>
+                    ) : canAttend ? (
+                      <AppButton
+                        compact
+                        title={checkedIn ? 'Absen keluar' : 'Absen masuk'}
+                        onPress={() => {
+                          setSelectedSchedule(item);
+                          router.push({
+                            pathname: '/attendance',
+                            params: { scheduleId: item.id, kind: item.kind },
+                          });
+                        }}
+                      />
+                    ) : null}
+                  </View>
                 </View>
-              </View>
-            );
-          })}
-        </View>
+              );
+            })}
+          </View>
+        ) : (
+          <Text style={styles.emptyText}>Tidak ada jadwal untuk hari ini.</Text>
+        )}
       </Panel>
 
       <Panel style={styles.announcementPanel}>
@@ -101,26 +169,36 @@ export default function DashboardScreen() {
             </Pressable>
           }
         />
-        <View style={styles.announcementTag}>
-          <Text style={styles.announcementTagText}>PENTING · 23 FEB 2025</Text>
-        </View>
-        <Text style={styles.announcementTitle}>Rapat Evaluasi Asisten Laboratorium</Text>
-        <Text style={styles.announcementBody}>
-          Seluruh asisten diharapkan hadir pada rapat evaluasi tengah semester.
-        </Text>
-        <View style={styles.authorRow}>
-          <Avatar initials="MK" />
-          <View>
-            <Text style={styles.authorName}>Dr. Maya Kusuma</Text>
-            <Text style={styles.authorRole}>Koordinator Lab</Text>
-          </View>
-          <Pressable
-            accessibilityRole="button"
-            style={styles.readMore}
-            onPress={() => router.push('/announcements')}>
-            <Text style={styles.readMoreText}>Baca →</Text>
-          </Pressable>
-        </View>
+        {latestAnnouncement ? (
+          <>
+            <View style={styles.announcementTag}>
+              <Text style={styles.announcementTagText}>
+                TERBARU · {formatIsoDate(latestAnnouncement.createdAt).toUpperCase()}
+              </Text>
+            </View>
+            <Text style={styles.announcementTitle}>{latestAnnouncement.title}</Text>
+            <Text style={styles.announcementBody} numberOfLines={3}>
+              {latestAnnouncement.content}
+            </Text>
+            <View style={styles.authorRow}>
+              <Avatar initials={getInitials(latestAnnouncement.author)} />
+              <View>
+                <Text style={styles.authorName}>{latestAnnouncement.author}</Text>
+                <Text style={styles.authorRole}>
+                  {latestAnnouncement.role === 'admin' ? 'Koordinator Lab' : 'Asisten Lab'}
+                </Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                style={styles.readMore}
+                onPress={() => router.push('/announcements')}>
+                <Text style={styles.readMoreText}>Baca →</Text>
+              </Pressable>
+            </View>
+          </>
+        ) : (
+          <Text style={styles.emptyText}>Belum ada pengumuman terbaru.</Text>
+        )}
       </Panel>
 
       <View style={styles.quickActions}>
@@ -146,7 +224,15 @@ function StatCard({
 }) {
   return (
     <Panel style={styles.statCard}>
-      <View style={[styles.statMark, tone === 'green' && styles.greenMark, tone === 'purple' && styles.purpleMark, tone === 'amber' && styles.amberMark, tone === 'blue' && styles.blueMark]} />
+      <View
+        style={[
+          styles.statMark,
+          tone === 'green' && styles.greenMark,
+          tone === 'purple' && styles.purpleMark,
+          tone === 'amber' && styles.amberMark,
+          tone === 'blue' && styles.blueMark,
+        ]}
+      />
       <Text style={styles.statLabel}>{label}</Text>
       <Text style={styles.statValue}>
         {value} <Text style={styles.statUnit}>{unit}</Text>
@@ -161,6 +247,10 @@ const styles = StyleSheet.create({
   eyebrow: { color: colors.softMuted, fontSize: 10, fontWeight: '700', letterSpacing: 1 },
   greeting: { color: colors.ink, fontSize: 23, fontWeight: '800', letterSpacing: -0.5 },
   subtitle: { color: colors.muted, fontSize: 13, lineHeight: 19 },
+  errorPanel: { gap: 10, borderColor: '#F0DCD9', backgroundColor: colors.redSoft },
+  errorText: { color: colors.red, fontSize: 12, lineHeight: 17 },
+  loader: { paddingVertical: 18 },
+  emptyText: { color: colors.muted, fontSize: 12, paddingVertical: 6 },
   statGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   statCard: { width: '48%', minHeight: 128, padding: 13, gap: 6 },
   statMark: { width: 9, height: 9, borderRadius: 5, backgroundColor: colors.green },

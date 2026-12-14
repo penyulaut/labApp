@@ -1,86 +1,287 @@
-import { useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image } from 'expo-image';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 
-import { ChoiceChips, DemoNotice, Page, Panel, ScreenHeading, StatusPill } from '@/components/labassist-ui';
-import { colors, sampleActivities } from '@/constants/labassist';
-import type { Activity } from '@/constants/labassist';
-import { filterActivities } from '@/domain/labassist';
+import { ApiError, getAccessToken } from '@/api/client';
+import { resolveMediaUrl } from '@/api/config';
+import { attendanceApi } from '@/api/endpoints';
+import {
+  formatIsoDate,
+  formatTimestampTime,
+  type AttendanceRecord,
+  type BackendScheduleKind,
+} from '@/api/types';
+import {
+  AppButton,
+  ChoiceChips,
+  Page,
+  Panel,
+  ScreenHeading,
+  StatusPill,
+} from '@/components/labassist-ui';
+import { colors } from '@/constants/labassist';
+import { useLabAssist } from '@/context/labassist-context';
+
+const MONTH_OPTIONS = [
+  'Semua',
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+];
 
 export default function HistoryScreen() {
+  const { user, accessToken } = useLabAssist();
+  const currentYear = new Date().getFullYear();
+  const yearOptions = useMemo(
+    () => ['Semua', String(currentYear), String(currentYear - 1)],
+    [currentYear],
+  );
+
   const [kind, setKind] = useState('Semua');
-  const [month, setMonth] = useState('Februari');
-  const [year, setYear] = useState('2025');
-  const filtered = filterActivities(sampleActivities, {
-    kind: kind as 'Semua' | Activity['type'],
-    month,
-    year,
-  });
+  const [month, setMonth] = useState('Semua');
+  const [year, setYear] = useState('Semua');
+  const [records, setRecords] = useState<AttendanceRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState('');
+  const [selectedRecord, setSelectedRecord] = useState<AttendanceRecord | null>(null);
+
+  const loadHistory = useCallback(
+    async (isRefresh = false) => {
+      if (isRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      setError('');
+      try {
+        const kindParam: BackendScheduleKind | undefined =
+          kind === 'Piket' ? 'picket' : kind === 'Mengajar' ? 'teaching' : undefined;
+        const monthIndex = MONTH_OPTIONS.indexOf(month);
+        const monthParam = monthIndex > 0 ? monthIndex : undefined;
+        const yearParam = year !== 'Semua' ? Number(year) : undefined;
+        const data = await attendanceApi.list({
+          kind: kindParam,
+          month: monthParam,
+          year: yearParam,
+        });
+        setRecords(data);
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : 'Gagal memuat riwayat absensi.');
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [kind, month, year],
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!user) return;
+      void loadHistory(false);
+    }, [loadHistory, user]),
+  );
+
+  const token = getAccessToken() || accessToken;
+  const authHeaders = token ? { Authorization: `Bearer ${token}` } : undefined;
 
   return (
-    <Page>
-      <ScreenHeading
-        eyebrow="REKAP KEHADIRAN"
-        title="Riwayat Absensi"
-        subtitle="Pantau kehadiran dan aktivitas laboratoriummu."
-      />
-      <DemoNotice>Riwayat dan statistik menggunakan data contoh, bukan catatan server.</DemoNotice>
-      {/* <View style={styles.stats}>
-        <Summary label="Jam piket" value="24 jam" />
-        <Summary label="Sesi mengajar" value="8 sesi" />
-        <Summary label="Terlambat" value="1 kali" />
-        <Summary label="Kehadiran" value="96%" />
-      </View> */}
-      <Panel style={styles.filterPanel}>
-        <ChoiceChips label="Bulan" options={['Februari', 'Januari', 'Semua']} selected={month} onSelect={setMonth} />
-        <ChoiceChips label="Tahun" options={['2025', '2024', 'Semua']} selected={year} onSelect={setYear} />
-        <ChoiceChips label="Aktivitas" options={['Semua', 'Piket', 'Mengajar']} selected={kind} onSelect={setKind} />
-      </Panel>
-      <View style={styles.listHeading}>
-        <Text style={styles.listTitle}>Log Kehadiran</Text>
-        <Text style={styles.count}>{filtered.length} aktivitas</Text>
-      </View>
-      {filtered.length ? (
-        filtered.map((activity, index) => (
-          <ActivityCard
-            activity={activity}
-            key={`${activity.date}-${index}`}
-            onPress={() => showActivity(activity)}
+    <>
+      <Page refreshing={refreshing} onRefresh={() => void loadHistory(true)}>
+        <ScreenHeading
+          eyebrow="REKAP KEHADIRAN"
+          title="Riwayat Absensi"
+          subtitle="Pantau kehadiran dan aktivitas laboratoriummu."
+        />
+        <Panel style={styles.filterPanel}>
+          <ChoiceChips
+            label="Bulan"
+            options={MONTH_OPTIONS}
+            selected={month}
+            onSelect={setMonth}
           />
-        ))
-      ) : (
-        <Panel style={styles.empty}>
-          <Text style={styles.emptyTitle}>Tidak ada aktivitas pada filter ini.</Text>
-          <Text style={styles.emptyText}>Data riwayat lain akan muncul setelah backend tersedia.</Text>
+          <ChoiceChips label="Tahun" options={yearOptions} selected={year} onSelect={setYear} />
+          <ChoiceChips
+            label="Aktivitas"
+            options={['Semua', 'Piket', 'Mengajar']}
+            selected={kind}
+            onSelect={setKind}
+          />
         </Panel>
-      )}
-    </Page>
+
+        {error ? (
+          <Panel style={styles.errorPanel}>
+            <Text style={styles.errorText}>{error}</Text>
+            <AppButton compact variant="outline" title="Coba lagi" onPress={() => void loadHistory(false)} />
+          </Panel>
+        ) : null}
+
+        <View style={styles.listHeading}>
+          <Text style={styles.listTitle}>Log Kehadiran</Text>
+          <Text style={styles.count}>{records.length} aktivitas</Text>
+        </View>
+
+        {loading && !records.length ? (
+          <ActivityIndicator color={colors.green} style={styles.loader} />
+        ) : records.length ? (
+          records.map((record) => (
+            <ActivityCard
+              key={`${record.kind}-${record.id}`}
+              record={record}
+              onPress={() => setSelectedRecord(record)}
+            />
+          ))
+        ) : (
+          <Panel style={styles.empty}>
+            <Text style={styles.emptyTitle}>Tidak ada aktivitas pada filter ini.</Text>
+            <Text style={styles.emptyText}>Ubah filter atau tarik ke bawah untuk memuat ulang.</Text>
+          </Panel>
+        )}
+      </Page>
+
+      <Modal
+        visible={Boolean(selectedRecord)}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setSelectedRecord(null)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.modalContent}>
+              {selectedRecord ? (
+                <>
+                  <Text style={styles.modalEyebrow}>
+                    {selectedRecord.kind === 'picket' ? 'PIKET LABORATORIUM' : 'MENGAJAR PRAKTIKUM'}
+                  </Text>
+                  <Text style={styles.modalTitle}>{selectedRecord.title}</Text>
+                  <Text style={styles.modalDetail}>{selectedRecord.detail}</Text>
+                  <Text style={styles.modalDate}>{formatIsoDate(selectedRecord.checkIn)}</Text>
+
+                  <View style={styles.modalMetaRow}>
+                    <Text style={styles.modalMeta}>
+                      Masuk {formatTimestampTime(selectedRecord.checkIn)} · Keluar{' '}
+                      {formatTimestampTime(selectedRecord.checkOut)}
+                    </Text>
+                    <StatusPill
+                      label={selectedRecord.arrivalStatus === 'late' ? 'Terlambat' : 'Tepat waktu'}
+                      tone={selectedRecord.arrivalStatus === 'late' ? 'amber' : 'green'}
+                    />
+                  </View>
+
+                  {selectedRecord.topic ? (
+                    <View style={styles.noteBlock}>
+                      <Text style={styles.noteLabel}>
+                        {selectedRecord.kind === 'picket' ? 'Log kegiatan' : 'Materi praktikum'}
+                      </Text>
+                      <Text style={styles.noteValue}>{selectedRecord.topic}</Text>
+                    </View>
+                  ) : null}
+
+                  {selectedRecord.studentsPresent !== null ? (
+                    <View style={styles.noteBlock}>
+                      <Text style={styles.noteLabel}>Jumlah mahasiswa hadir</Text>
+                      <Text style={styles.noteValue}>{selectedRecord.studentsPresent}</Text>
+                    </View>
+                  ) : null}
+
+                  {selectedRecord.notes ? (
+                    <View style={styles.noteBlock}>
+                      <Text style={styles.noteLabel}>Catatan kendala</Text>
+                      <Text style={styles.noteValue}>{selectedRecord.notes}</Text>
+                    </View>
+                  ) : null}
+
+                  {selectedRecord.futureSuggestions ? (
+                    <View style={styles.noteBlock}>
+                      <Text style={styles.noteLabel}>Saran</Text>
+                      <Text style={styles.noteValue}>{selectedRecord.futureSuggestions}</Text>
+                    </View>
+                  ) : null}
+
+                  <Text style={styles.photoLabel}>Foto Absen Masuk</Text>
+                  <Image
+                    source={{ uri: resolveMediaUrl(selectedRecord.checkInPhotoUrl), headers: authHeaders }}
+                    style={styles.photo}
+                    contentFit="cover"
+                  />
+
+                  {selectedRecord.checkOutPhotoUrl ? (
+                    <>
+                      <Text style={styles.photoLabel}>Foto Absen Keluar</Text>
+                      <Image
+                        source={{
+                          uri: resolveMediaUrl(selectedRecord.checkOutPhotoUrl),
+                          headers: authHeaders,
+                        }}
+                        style={styles.photo}
+                        contentFit="cover"
+                      />
+                    </>
+                  ) : null}
+                </>
+              ) : null}
+              <AppButton title="Tutup" variant="outline" onPress={() => setSelectedRecord(null)} />
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+    </>
   );
 }
 
-function Summary({ label, value }: { label: string; value: string }) {
-  return (
-    <Panel style={styles.summaryCard}>
-      <Text style={styles.summaryLabel}>{label}</Text>
-      <Text style={styles.summaryValue}>{value}</Text>
-    </Panel>
-  );
-}
+function ActivityCard({
+  record,
+  onPress,
+}: {
+  record: AttendanceRecord;
+  onPress: () => void;
+}) {
+  const isTeaching = record.kind === 'teaching';
+  const arrivalLabel = record.arrivalStatus === 'late' ? 'Terlambat' : 'Tepat waktu';
+  const sessionNote =
+    record.sessionStatus === 'in_progress'
+      ? 'Belum keluar'
+      : record.sessionStatus === 'incomplete'
+        ? 'Tidak lengkap'
+        : formatTimestampTime(record.checkOut);
 
-function ActivityCard({ activity, onPress }: { activity: Activity; onPress: () => void }) {
   return (
     <Pressable accessibilityRole="button" onPress={onPress}>
       <Panel style={styles.activityCard}>
-        <View style={[styles.typeIcon, activity.type === 'Mengajar' && styles.teachingIcon]}>
-          <Text style={[styles.typeText, activity.type === 'Mengajar' && styles.teachingText]}>
-            {activity.type === 'Piket' ? 'P' : 'M'}
+        <View style={[styles.typeIcon, isTeaching && styles.teachingIcon]}>
+          <Text style={[styles.typeText, isTeaching && styles.teachingText]}>
+            {isTeaching ? 'M' : 'P'}
           </Text>
         </View>
         <View style={styles.activityCopy}>
-          <Text style={styles.activityTitle}>{activity.title}</Text>
-          <Text style={styles.activityDetail}>{activity.detail}</Text>
-          <Text style={styles.activityDate}>{activity.date}</Text>
-          <Text style={styles.times}>Masuk {activity.checkIn} · Keluar {activity.checkOut}</Text>
-          <StatusPill label={activity.status} tone={activity.status === 'Terlambat' ? 'amber' : 'green'} />
+          <Text style={styles.activityTitle}>{record.title}</Text>
+          <Text style={styles.activityDetail}>{record.detail}</Text>
+          <Text style={styles.activityDate}>{formatIsoDate(record.checkIn)}</Text>
+          <Text style={styles.times}>
+            Masuk {formatTimestampTime(record.checkIn)} · Keluar {sessionNote}
+          </Text>
+          <StatusPill
+            label={arrivalLabel}
+            tone={record.arrivalStatus === 'late' ? 'amber' : 'green'}
+          />
         </View>
         <Text style={styles.arrow}>›</Text>
       </Panel>
@@ -88,19 +289,11 @@ function ActivityCard({ activity, onPress }: { activity: Activity; onPress: () =
   );
 }
 
-function showActivity(activity: Activity) {
-  Alert.alert(
-    'Detail kehadiran',
-    `${activity.title}\n${activity.detail}\n\nCheck-in: ${activity.checkIn}\nCheck-out: ${activity.checkOut}\nStatus: ${activity.status}\n\nBukti foto tersedia setelah integrasi penyimpanan backend.`,
-  );
-}
-
 const styles = StyleSheet.create({
-  stats: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
-  summaryCard: { width: '48%', padding: 13, gap: 6 },
-  summaryLabel: { color: colors.muted, fontSize: 11 },
-  summaryValue: { color: colors.ink, fontSize: 17, fontWeight: '800' },
   filterPanel: { gap: 15 },
+  errorPanel: { gap: 10, borderColor: '#F0DCD9', backgroundColor: colors.redSoft },
+  errorText: { color: colors.red, fontSize: 12 },
+  loader: { paddingVertical: 28 },
   listHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   listTitle: { color: '#28354A', fontSize: 17, fontWeight: '700' },
   count: { color: colors.softMuted, fontSize: 11 },
@@ -118,4 +311,18 @@ const styles = StyleSheet.create({
   empty: { alignItems: 'center', gap: 6, paddingVertical: 26 },
   emptyTitle: { color: '#4A586D', fontSize: 13, fontWeight: '700' },
   emptyText: { color: colors.muted, fontSize: 11, textAlign: 'center' },
+  modalBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(23, 36, 59, 0.45)' },
+  modalCard: { maxHeight: '88%', borderTopLeftRadius: 20, borderTopRightRadius: 20, backgroundColor: colors.surface, padding: 18 },
+  modalContent: { gap: 12, paddingBottom: 14 },
+  modalEyebrow: { color: colors.greenDark, fontSize: 10, fontWeight: '800', letterSpacing: 0.8 },
+  modalTitle: { color: colors.ink, fontSize: 18, fontWeight: '800' },
+  modalDetail: { color: colors.muted, fontSize: 12 },
+  modalDate: { color: colors.softMuted, fontSize: 11 },
+  modalMetaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingVertical: 6, borderTopWidth: 1, borderBottomWidth: 1, borderColor: colors.line },
+  modalMeta: { color: '#4F5D71', fontSize: 12, fontWeight: '600' },
+  noteBlock: { gap: 4 },
+  noteLabel: { color: colors.softMuted, fontSize: 11, fontWeight: '700' },
+  noteValue: { color: colors.ink, fontSize: 12, lineHeight: 18 },
+  photoLabel: { color: '#536176', fontSize: 12, fontWeight: '700', marginTop: 4 },
+  photo: { width: '100%', height: 220, borderRadius: 12, backgroundColor: '#EEF2F4' },
 });
