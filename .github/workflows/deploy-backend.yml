@@ -26,7 +26,7 @@ jobs:
 
       - name: Copy server environment file
         run: |
-          $envFile = if ($env:LABASSIST_ENV_FILE) { $env:LABASSIST_ENV_FILE } else { "C:\deploy\labassist.env" }
+          $envFile = if ($env:LABASSIST_ENV_FILE) { $env:LABASSIST_ENV_FILE } else { "C:\Project\labApp\backend\.env" }
           if (-not (Test-Path -Path $envFile -PathType Leaf)) {
             Write-Error "File env server tidak ditemukan di: $envFile"
             exit 1
