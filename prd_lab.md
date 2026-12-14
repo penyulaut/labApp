@@ -35,9 +35,10 @@ Operasional harian asisten laboratorium—meliputi pembagian jadwal piket kebers
 | :--- | :---: | :---: |
 | Registrasi Akun Mandiri | Ya (Status: *Pending*) | - |
 | Aktivasi & Persetujuan Akun Baru | Tidak | Ya |
-| Melihat Jadwal Piket & Mengajar | Ya (Semua & Pribadi) | Ya (Semua) |
+| Mengelola Akun Aslab (CRUD) | Tidak | Ya |
+| Melihat Jadwal Piket & Mengajar | Ya (Semua & Pribadi) | Ya (melalui panel admin) |
 | Mengelola (CRUD) Jadwal Piket & Praktikum | Tidak | Ya |
-| Melakukan Absen Piket & Mengajar (Kamera) | Ya | Ya (Opsional) |
+| Melakukan Absen Piket & Mengajar (Kamera) | Ya | Tidak |
 | Mengajukan Tukar Jadwal (*Swap Shift*) | Ya | Ya (Menyetujui/Menolak) |
 | Mengajukan Izin / Sakit + Bukti Foto | Ya | Ya (Menyetujui/Menolak) |
 | Melihat Riwayat & Statistik Kehadiran Pribadi | Ya | Ya (Semua Aslab) |
@@ -52,6 +53,7 @@ Operasional harian asisten laboratorium—meliputi pembagian jadwal piket kebers
 * **FR-1.2 Login:** Autentikasi menggunakan NIM atau Email dan Password. Sistem mengembalikan *Access Token* (JWT) dan *Refresh Token*. Jika status akun masih `pending` atau `inactive`, sistem menolak akses masuk dengan pesan informatif.
 * **FR-1.3 Lupa & Reset Password:** Pengguna memasukkan email terdaftar untuk menerima kode OTP atau tautan reset password.
 * **FR-1.4 Profil & Ubah Password:** Menampilkan biodata asisten, divisi, status keaktifan, tombol ubah password, dan tombol *logout* (menghapus token lokal).
+* **FR-1.5 Akses Koordinator & Manajemen Akun Aslab:** Setelah login, akun Koordinator/Admin hanya dapat mengakses halaman `/admin` dan tidak dapat membuka navigasi atau fitur Aslab. Aslab yang membuka `/admin` dikembalikan ke halaman Aslab. Dari panel admin, Koordinator dapat membuat akun Aslab (dengan password awal), melihat seluruh akun Aslab, mengubah biodata, status atau password, serta menghapus akun. Penghapusan dilakukan sebagai arsip/nonaktifkan akun agar riwayat jadwal dan presensi tetap tersimpan; sesi akun yang diubah atau dihapus dicabut. Role akun yang dikelola harus tetap `aslab`.
 
 ### Modul 2: Dashboard (Beranda)
 * **FR-2.1 Kartu Jadwal Hari Ini:** Menampilkan daftar jadwal piket dan/atau jadwal mengajar milik pengguna pada tanggal berjalan beserta statusnya (*Belum Dimulai*, *Berlangsung*, *Selesai*).

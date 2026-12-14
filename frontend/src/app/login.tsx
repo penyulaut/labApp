@@ -23,8 +23,8 @@ export default function LoginScreen() {
     setSubmitting(true);
     setError('');
     try {
-      await login(identity.trim(), password);
-      router.replace('/(tabs)');
+      const signedInUser = await login(identity.trim(), password);
+      router.replace(signedInUser.role === 'admin' ? '/admin' : '/(tabs)');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Gagal masuk ke server.');
     } finally {
