@@ -1,5 +1,5 @@
 export const API_BASE_URL = (
-  process.env.EXPO_PUBLIC_API_URL || 'http://api.app.devlabfortirta.my.id/api'
+  process.env.EXPO_PUBLIC_API_URL || 'https://api-app.devlabfortirta.my.id/api'
 ).replace(/\/+$/, '');
 
 export const API_ORIGIN = API_BASE_URL.replace(/\/api$/, '');
