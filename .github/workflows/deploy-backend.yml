@@ -1,0 +1,62 @@
+name: Deploy Backend
+
+on:
+  push:
+    branches:
+      - Deploy
+    paths:
+      - 'backend/**'
+      - '.github/workflows/deploy-backend.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, windows]
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Copy server environment file
+        run: |
+          $envFile = if ($env:LABASSIST_ENV_FILE) { $env:LABASSIST_ENV_FILE } else { "C:\deploy\labassist.env" }
+          if (-not (Test-Path -Path $envFile -PathType Leaf)) {
+            Write-Error "File env server tidak ditemukan di: $envFile"
+            exit 1
+          }
+          Copy-Item -Path $envFile -Destination "backend\.env" -Force
+
+      - name: Build and start Docker Compose stack
+        working-directory: backend
+        run: |
+          docker compose -p labassist up -d --build --remove-orphans
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          docker image prune -f
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify backend health check
+        run: |
+          $healthy = $false
+          for ($i = 1; $i -le 20; $i++) {
+            try {
+              $res = Invoke-RestMethod -Uri "http://127.0.0.1:2045/api/health" -TimeoutSec 3
+              if ($res.data.status -eq "ok") {
+                $healthy = $true
+                break
+              }
+            } catch {
+            }
+            Start-Sleep -Seconds 2
+          }
+          if (-not $healthy) {
+            docker logs --tail 50 labassist-backend
+            throw "Backend health check gagal di http://127.0.0.1:2045/api/health"
+          }
+          Write-Host "Backend sehat dan berjalan di port 2045."
