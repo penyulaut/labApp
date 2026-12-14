@@ -27,19 +27,41 @@ import { colors, type ScheduleKind } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
 import { formatScheduleDate, formatTime, toDateKey } from '@/domain/labassist';
 
-type AdminTab = 'Akun' | 'Tukar jadwal' | 'Izin' | 'Jadwal';
+type AdminTab = 'Akun' | 'Asisten' | 'Tukar jadwal' | 'Izin' | 'Jadwal';
 type PickerTarget = 'date' | 'startTime' | 'endTime';
+type AssistantForm = {
+  nim: string;
+  name: string;
+  email: string;
+  phone: string;
+  division: string;
+  status: User['status'];
+  password: string;
+};
+
+const EMPTY_ASSISTANT_FORM: AssistantForm = {
+  nim: '',
+  name: '',
+  email: '',
+  phone: '',
+  division: '',
+  status: 'active',
+  password: '',
+};
 
 export default function AdminScreen() {
   const router = useRouter();
-  const { user, accessToken, bumpDataVersion } = useLabAssist();
+  const { user, accessToken, bumpDataVersion, logout } = useLabAssist();
   const [tab, setTab] = useState<AdminTab>('Akun');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
 
   const [pendingUsers, setPendingUsers] = useState<User[]>([]);
-  const [activeAssistantsCount, setActiveAssistantsCount] = useState(0);
+  const [managedAssistants, setManagedAssistants] = useState<User[]>([]);
+  const [editingAssistant, setEditingAssistant] = useState<User | null>(null);
+  const [assistantFormOpen, setAssistantFormOpen] = useState(false);
+  const [assistantForm, setAssistantForm] = useState<AssistantForm>(EMPTY_ASSISTANT_FORM);
   const [swaps, setSwaps] = useState<SwapRequestItem[]>([]);
   const [leaves, setLeaves] = useState<AdminLeaveItem[]>([]);
   const [schedules, setSchedules] = useState<ApiSchedule[]>([]);
@@ -69,20 +91,21 @@ export default function AdminScreen() {
     }
     setError('');
     try {
-      const [usersPending, swapList, leaveList, scheduleList, assistantList] =
+      const [usersPending, assistantUsers, swapList, leaveList, scheduleList, assistantList] =
         await Promise.all([
           adminApi.listUsers('pending'),
+          adminApi.listUsers(),
           adminApi.listSwaps(),
           adminApi.listLeaves(),
           scheduleApi.list(),
           assistantApi.list(),
         ]);
       setPendingUsers(usersPending);
+      setManagedAssistants(assistantUsers);
       setSwaps(swapList);
       setLeaves(leaveList);
       setSchedules(scheduleList);
       setAssistants(assistantList);
-      setActiveAssistantsCount(assistantList.length);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Gagal memuat data admin.');
     } finally {
@@ -128,6 +151,99 @@ export default function AdminScreen() {
     } finally {
       setBusyKey(null);
     }
+  };
+
+  const startCreateAssistant = () => {
+    setEditingAssistant(null);
+    setAssistantForm(EMPTY_ASSISTANT_FORM);
+    setAssistantFormOpen(true);
+  };
+
+  const startEditAssistant = (assistant: User) => {
+    setEditingAssistant(assistant);
+    setAssistantForm({
+      nim: assistant.nim,
+      name: assistant.name,
+      email: assistant.email,
+      phone: assistant.phone,
+      division: assistant.division,
+      status: assistant.status,
+      password: '',
+    });
+    setAssistantFormOpen(true);
+  };
+
+  const saveAssistant = async () => {
+    const input = {
+      nim: assistantForm.nim.trim(),
+      name: assistantForm.name.trim(),
+      email: assistantForm.email.trim(),
+      phone: assistantForm.phone.trim(),
+      division: assistantForm.division.trim(),
+      status: assistantForm.status,
+    };
+    if (Object.values(input).some((value) => !value)) {
+      Alert.alert('Data belum lengkap', 'Lengkapi NIM, nama, email, telepon, divisi, dan status.');
+      return;
+    }
+    if (!editingAssistant && assistantForm.password.trim().length < 8) {
+      Alert.alert('Password belum valid', 'Password awal minimal 8 karakter.');
+      return;
+    }
+
+    setBusyKey('assistant-form');
+    try {
+      if (editingAssistant) {
+        const password = assistantForm.password.trim();
+        await adminApi.updateUser(editingAssistant.id, {
+          ...input,
+          ...(password ? { password } : {}),
+        });
+      } else {
+        await adminApi.createUser({ ...input, password: assistantForm.password.trim() });
+      }
+      setAssistantFormOpen(false);
+      setEditingAssistant(null);
+      setAssistantForm(EMPTY_ASSISTANT_FORM);
+      bumpDataVersion();
+      await loadAdminData(true);
+      Alert.alert('Berhasil', editingAssistant ? 'Data asisten diperbarui.' : 'Akun asisten dibuat.');
+    } catch (err) {
+      Alert.alert('Gagal menyimpan asisten', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const removeAssistant = (assistant: User) => {
+    Alert.alert(
+      'Hapus akun asisten?',
+      `${assistant.name} tidak dapat masuk lagi. Riwayat dan jadwal lama tetap disimpan.`,
+      [
+        { text: 'Batal', style: 'cancel' },
+        {
+          text: 'Hapus',
+          style: 'destructive',
+          onPress: async () => {
+            setBusyKey(`assistant-${assistant.id}`);
+            try {
+              await adminApi.deleteUser(assistant.id);
+              bumpDataVersion();
+              await loadAdminData(true);
+            } catch (err) {
+              Alert.alert('Gagal menghapus asisten', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+            } finally {
+              setBusyKey(null);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const handleLogout = async () => {
+    await logout();
+    router.replace('/login');
   };
 
   const decideSwap = async (id: string, approve: boolean) => {
@@ -266,8 +382,8 @@ export default function AdminScreen() {
       <ScreenHeading
         eyebrow="AKSES KOORDINATOR"
         title="Administrasi Lab"
-        subtitle="Tinjau permintaan asisten dan kelola jadwal laboratorium."
-        onBack={() => router.back()}
+        subtitle="Kelola akun asisten, permintaan, dan jadwal laboratorium."
+        action={<AppButton compact variant="outline" title="Keluar" onPress={() => void handleLogout()} />}
       />
 
       {error ? (
@@ -281,11 +397,14 @@ export default function AdminScreen() {
         <Metric label="Akun menunggu" value={String(pendingUsers.length)} />
         <Metric label="Tukar jadwal" value={String(swaps.length)} />
         <Metric label="Izin menunggu" value={String(leaves.length)} />
-        <Metric label="Asisten aktif" value={String(activeAssistantsCount)} />
+        <Metric
+          label="Asisten aktif"
+          value={String(managedAssistants.filter((assistant) => assistant.status === 'active').length)}
+        />
       </View>
 
       <View style={styles.tabs}>
-        {(['Akun', 'Tukar jadwal', 'Izin', 'Jadwal'] as AdminTab[]).map((item) => (
+        {(['Akun', 'Asisten', 'Tukar jadwal', 'Izin', 'Jadwal'] as AdminTab[]).map((item) => (
           <Pressable
             key={item}
             onPress={() => setTab(item)}
@@ -299,14 +418,16 @@ export default function AdminScreen() {
         <Text style={styles.panelTitle}>
           {tab === 'Akun'
             ? 'Akun asisten baru'
-            : tab === 'Tukar jadwal'
+            : tab === 'Asisten'
+              ? 'Manajemen akun asisten'
+              : tab === 'Tukar jadwal'
               ? 'Permintaan tukar jadwal'
               : tab === 'Izin'
                 ? 'Permintaan izin / sakit'
                 : 'Jadwal laboratorium'}
         </Text>
 
-        {loading && !schedules.length && !pendingUsers.length && !swaps.length && !leaves.length ? (
+        {loading && !schedules.length && !pendingUsers.length && !managedAssistants.length && !swaps.length && !leaves.length ? (
           <ActivityIndicator color={colors.green} style={styles.loader} />
         ) : null}
 
@@ -324,6 +445,147 @@ export default function AdminScreen() {
           ) : (
             <Empty text="Tidak ada akun yang menunggu verifikasi." />
           )
+        ) : null}
+
+        {tab === 'Asisten' ? (
+          <>
+            <AppButton
+              title={assistantFormOpen ? 'Tutup form' : 'Tambah asisten'}
+              variant="outline"
+              onPress={() => {
+                if (assistantFormOpen) {
+                  setAssistantFormOpen(false);
+                  setEditingAssistant(null);
+                } else {
+                  startCreateAssistant();
+                }
+              }}
+            />
+            {assistantFormOpen ? (
+              <View style={styles.newScheduleForm}>
+                <TextField
+                  label="NIM"
+                  value={assistantForm.nim}
+                  onChangeText={(nim) => setAssistantForm((current) => ({ ...current, nim }))}
+                  autoCapitalize="none"
+                  placeholder="Nomor induk mahasiswa"
+                />
+                <TextField
+                  label="Nama lengkap"
+                  value={assistantForm.name}
+                  onChangeText={(name) => setAssistantForm((current) => ({ ...current, name }))}
+                  placeholder="Nama asisten"
+                />
+                <TextField
+                  label="Email"
+                  value={assistantForm.email}
+                  onChangeText={(email) => setAssistantForm((current) => ({ ...current, email }))}
+                  autoCapitalize="none"
+                  keyboardType="email-address"
+                  placeholder="nama@email.com"
+                />
+                <TextField
+                  label="Nomor telepon"
+                  value={assistantForm.phone}
+                  onChangeText={(phone) => setAssistantForm((current) => ({ ...current, phone }))}
+                  keyboardType="phone-pad"
+                  placeholder="08xxxxxxxxxx"
+                />
+                <TextField
+                  label="Divisi"
+                  value={assistantForm.division}
+                  onChangeText={(division) => setAssistantForm((current) => ({ ...current, division }))}
+                  placeholder="Pemrograman"
+                />
+                <ChoiceChips
+                  label="Status akun"
+                  options={['Aktif', 'Menunggu', 'Nonaktif']}
+                  selected={
+                    assistantForm.status === 'active'
+                      ? 'Aktif'
+                      : assistantForm.status === 'pending'
+                        ? 'Menunggu'
+                        : 'Nonaktif'
+                  }
+                  onSelect={(value) => {
+                    const status =
+                      value === 'Aktif' ? 'active' : value === 'Menunggu' ? 'pending' : 'inactive';
+                    setAssistantForm((current) => ({ ...current, status }));
+                  }}
+                />
+                <TextField
+                  label={editingAssistant ? 'Password baru (opsional)' : 'Password awal'}
+                  value={assistantForm.password}
+                  onChangeText={(password) => setAssistantForm((current) => ({ ...current, password }))}
+                  secureTextEntry
+                  autoCapitalize="none"
+                  placeholder={editingAssistant ? 'Kosongkan jika tidak diubah' : 'Minimal 8 karakter'}
+                />
+                <View style={styles.actions}>
+                  <AppButton
+                    title={busyKey === 'assistant-form' ? 'Menyimpan...' : 'Simpan akun'}
+                    disabled={busyKey === 'assistant-form'}
+                    onPress={() => void saveAssistant()}
+                  />
+                  {editingAssistant ? (
+                    <AppButton
+                      compact
+                      variant="outline"
+                      title="Batal edit"
+                      onPress={() => {
+                        setAssistantFormOpen(false);
+                        setEditingAssistant(null);
+                      }}
+                    />
+                  ) : null}
+                </View>
+              </View>
+            ) : null}
+            {managedAssistants.length ? (
+              managedAssistants.map((assistant) => (
+                <View key={assistant.id} style={styles.request}>
+                  <View style={styles.assistantRowHeader}>
+                    <Text style={styles.requestTitle}>{assistant.name}</Text>
+                    <Text
+                      style={[
+                        styles.assistantStatus,
+                        assistant.status === 'active' && styles.assistantStatusActive,
+                        assistant.status === 'pending' && styles.assistantStatusPending,
+                      ]}>
+                      {assistant.status === 'active'
+                        ? 'Aktif'
+                        : assistant.status === 'pending'
+                          ? 'Menunggu'
+                          : 'Nonaktif'}
+                    </Text>
+                  </View>
+                  <Text style={styles.requestDetail}>
+                    NIM {assistant.nim} · {assistant.division}
+                  </Text>
+                  <Text style={styles.requestDetail}>
+                    {assistant.email} · {assistant.phone}
+                  </Text>
+                  <View style={styles.actions}>
+                    <AppButton
+                      compact
+                      variant="outline"
+                      title="Edit"
+                      onPress={() => startEditAssistant(assistant)}
+                    />
+                    <AppButton
+                      compact
+                      variant="danger"
+                      title={busyKey === `assistant-${assistant.id}` ? 'Menghapus...' : 'Hapus'}
+                      disabled={busyKey === `assistant-${assistant.id}`}
+                      onPress={() => removeAssistant(assistant)}
+                    />
+                  </View>
+                </View>
+              ))
+            ) : (
+              <Empty text="Belum ada akun asisten." />
+            )}
+          </>
         ) : null}
 
         {tab === 'Tukar jadwal' ? (
@@ -669,6 +931,10 @@ const styles = StyleSheet.create({
   request: { paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.line, gap: 6 },
   requestTitle: { color: '#48566B', fontSize: 12, fontWeight: '700' },
   requestDetail: { color: colors.muted, fontSize: 11, lineHeight: 16 },
+  assistantRowHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  assistantStatus: { color: colors.muted, fontSize: 10, fontWeight: '700' },
+  assistantStatusActive: { color: colors.greenDark },
+  assistantStatusPending: { color: '#A56A0A' },
   actions: { flexDirection: 'row', gap: 8, marginTop: 4 },
   photoToggle: { alignSelf: 'flex-start', paddingVertical: 4 },
   photoToggleText: { color: colors.greenDark, fontSize: 11, fontWeight: '700' },

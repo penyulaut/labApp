@@ -2,7 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import request from 'supertest';
 import app from '../src/app.js';
-import { validateBody, validateScheduleTime, picketCheckOutSchema } from '../src/validation.js';
+import {
+  createAssistantSchema,
+  updateAssistantSchema,
+  validateBody,
+  validateScheduleTime,
+  picketCheckOutSchema,
+} from '../src/validation.js';
 
 test('health endpoint reports API and timezone status without database access', async () => {
   const response = await request(app).get('/api/health');
@@ -34,4 +40,21 @@ test('teaching schedules reject invalid time ranges', () => {
   assert.throws(() => validateScheduleTime('13:00', '13:00'));
   assert.throws(() => validateScheduleTime('15:00', '14:00'));
   assert.doesNotThrow(() => validateScheduleTime('13:00', '15:30'));
+});
+
+test('admin assistant account payloads normalize email and never accept a role override', () => {
+  const account = {
+    name: '  Asisten Lab  ',
+    nim: '12345678',
+    email: '  STUDENT@EXAMPLE.COM ',
+    phone: '08123456789',
+    division: 'Jaringan',
+    status: 'active',
+    password: 'strongpass123',
+  };
+  const parsed = validateBody(createAssistantSchema, account);
+  assert.equal(parsed.name, 'Asisten Lab');
+  assert.equal(parsed.email, 'student@example.com');
+  assert.throws(() => validateBody(createAssistantSchema, { ...account, role: 'admin' }));
+  assert.throws(() => validateBody(updateAssistantSchema, { ...account, password: 'short' }));
 });

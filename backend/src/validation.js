@@ -17,6 +17,25 @@ export const registerSchema = z.object({
   password: z.string().min(8).max(72),
 });
 
+const adminAssistantFields = {
+  name: z.string().trim().min(2).max(150),
+  nim: z.string().trim().min(4).max(32),
+  email: z.string().trim().email().max(254).transform((value) => value.toLowerCase()),
+  phone: z.string().trim().min(8).max(32),
+  division: z.string().trim().min(2).max(80),
+  status: z.enum(['pending', 'active', 'inactive']),
+};
+
+export const createAssistantSchema = z.object({
+  ...adminAssistantFields,
+  password: z.string().min(8).max(72),
+}).strict();
+
+export const updateAssistantSchema = z.object({
+  ...adminAssistantFields,
+  password: z.string().min(8).max(72).optional(),
+}).strict();
+
 const closingChecklistSchema = z.preprocess((value) => {
   if (typeof value !== 'string') return value;
   try {
