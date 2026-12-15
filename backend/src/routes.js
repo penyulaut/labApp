@@ -563,9 +563,76 @@ apiRouter.patch('/schedules/:kind/:id', requireAdmin, asyncRoute(async (req, res
 apiRouter.delete('/schedules/:kind/:id', requireAdmin, asyncRoute(async (req, res) => {
   const kind = z.enum(['picket', 'teaching']).parse(req.params.kind);
   const id = idSchema.parse(req.params.id);
-  const [, result] = await execute(`UPDATE ${scheduleTypeMap[kind].schedules} SET deleted_at = NOW() WHERE id = ? AND deleted_at IS NULL`, [id]);
-  if (!result.affectedRows) throw new HttpError(404, 'Jadwal tidak ditemukan.', 'SCHEDULE_NOT_FOUND');
-  json(res, { message: 'Jadwal diarsipkan.' });
+  const tables = scheduleTypeMap[kind];
+  const photoPaths = await inTransaction(async (connection) => {
+    const [schedules] = await connection.execute(
+      `SELECT id FROM ${tables.schedules} WHERE id = ? FOR UPDATE`,
+      [id],
+    );
+    if (!schedules[0]) throw new HttpError(404, 'Jadwal tidak ditemukan.', 'SCHEDULE_NOT_FOUND');
+
+    const [attendances] = await connection.execute(
+      `SELECT check_in_photo_url, check_out_photo_url FROM ${tables.attendance} WHERE ${tables.scheduleId} = ?`,
+      [id],
+    );
+    const paths = attendances.flatMap((attendance) => [
+      attendance.check_in_photo_url,
+      attendance.check_out_photo_url,
+    ]);
+
+    const [assignments] = await connection.execute(
+      `SELECT id FROM ${tables.assignments} WHERE ${tables.scheduleId} = ?`,
+      [id],
+    );
+    const assignmentIds = assignments.map((assignment) => assignment.id);
+    if (assignmentIds.length) {
+      const placeholders = assignmentIds.map(() => '?').join(',');
+      const [leaveRequests] = await connection.execute(
+        `SELECT proof_photo_url FROM leave_requests
+         WHERE schedule_type = ? AND assignment_id IN (${placeholders})`,
+        [kind, ...assignmentIds],
+      );
+      paths.push(...leaveRequests.map((leave) => leave.proof_photo_url));
+
+      await connection.execute(
+        `DELETE FROM leave_requests WHERE schedule_type = ? AND assignment_id IN (${placeholders})`,
+        [kind, ...assignmentIds],
+      );
+      await connection.execute(
+        `DELETE FROM shift_swaps
+         WHERE schedule_type = ?
+           AND (requester_assignment_id IN (${placeholders}) OR substitute_assignment_id IN (${placeholders}))`,
+        [kind, ...assignmentIds, ...assignmentIds],
+      );
+    }
+
+    await connection.execute(
+      `DELETE FROM ${tables.attendance} WHERE ${tables.scheduleId} = ?`,
+      [id],
+    );
+    await connection.execute(
+      `DELETE FROM ${tables.assignments} WHERE ${tables.scheduleId} = ?`,
+      [id],
+    );
+    await connection.execute(`DELETE FROM ${tables.schedules} WHERE id = ?`, [id]);
+    return [...new Set(paths.filter(Boolean))];
+  });
+
+  let photoCleanupFailed = false;
+  for (const photoPath of photoPaths) {
+    try {
+      await removePrivatePhoto(photoPath);
+    } catch (error) {
+      photoCleanupFailed = true;
+      console.error('Failed to remove schedule-related photo after permanent deletion.', error);
+    }
+  }
+  json(res, {
+    message: 'Jadwal dan data terkait berhasil dihapus permanen.',
+    ...(photoCleanupFailed
+      ? { cleanupWarning: 'Jadwal sudah terhapus, tetapi sebagian file foto terkait gagal dibersihkan.' }
+      : {}),
+  });
 }));
 
 apiRouter.get('/announcements', asyncRoute(async (_req, res) => {

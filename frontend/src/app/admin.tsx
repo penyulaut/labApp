@@ -563,23 +563,29 @@ export default function AdminScreen() {
     }
   };
 
-  const archiveSchedule = (item: ApiSchedule) => {
-    Alert.alert('Arsipkan jadwal?', `${item.title} (${formatScheduleDate(item.date)})`, [
-      { text: 'Batal', style: 'cancel' },
-      {
-        text: 'Arsipkan',
-        onPress: async () => {
-          try {
-            await scheduleApi.remove(item.kind, item.id);
-            if (editingSchedule?.id === item.id) resetScheduleForm();
-            bumpDataVersion();
-            await loadAdminData(true);
-          } catch (err) {
-            Alert.alert('Gagal mengarsipkan', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
-          }
+  const deleteSchedule = (item: ApiSchedule) => {
+    Alert.alert(
+      'Hapus permanen jadwal?',
+      `${item.title} (${formatScheduleDate(item.date)}) beserta absensi, izin, dan tukar jadwal terkait akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.`,
+      [
+        { text: 'Batal', style: 'cancel' },
+        {
+          text: 'Hapus permanen',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              const result = await scheduleApi.remove(item.kind, item.id);
+              if (editingSchedule?.id === item.id) resetScheduleForm();
+              bumpDataVersion();
+              await loadAdminData(true);
+              Alert.alert('Jadwal dihapus', result.cleanupWarning ?? result.message);
+            } catch (err) {
+              Alert.alert('Gagal menghapus jadwal', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+            }
+          },
         },
-      },
-    ]);
+      ],
+    );
   };
 
   const token = getAccessToken() || accessToken;
@@ -1001,8 +1007,8 @@ export default function AdminScreen() {
                       <Pressable onPress={() => editSchedule(item)}>
                         <Text style={styles.editLink}>Ubah</Text>
                       </Pressable>
-                      <Pressable onPress={() => archiveSchedule(item)}>
-                        <Text style={styles.archiveLink}>Arsipkan</Text>
+                      <Pressable onPress={() => deleteSchedule(item)}>
+                        <Text style={styles.archiveLink}>Hapus</Text>
                       </Pressable>
                     </View>
                   </View>

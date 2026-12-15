@@ -115,7 +115,7 @@ export const scheduleApi = {
     });
   },
   remove(kind: BackendScheduleKind, id: string) {
-    return apiRequest<{ message: string }>(`/schedules/${kind}/${id}`, {
+    return apiRequest<{ message: string; cleanupWarning?: string }>(`/schedules/${kind}/${id}`, {
       method: 'DELETE',
     });
   },
