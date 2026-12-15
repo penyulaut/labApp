@@ -1,21 +1,28 @@
-import { useRouter } from 'expo-router';
-import { useState } from 'react';
-import { Alert, StyleSheet, Text, View } from 'react-native';
+import { useRouter } from "expo-router";
+import { useState } from "react";
+import { Alert, StyleSheet, Text, View } from "react-native";
 
-import { ApiError } from '@/api/client';
-import { authApi } from '@/api/endpoints';
-import { formatIsoDate, getInitials } from '@/api/types';
-import { AppButton, Avatar, Page, Panel, ScreenHeading, TextField } from '@/components/labassist-ui';
-import { colors } from '@/constants/labassist';
-import { useLabAssist } from '@/context/labassist-context';
+import { ApiError } from "@/api/client";
+import { authApi } from "@/api/endpoints";
+import { formatIsoDate, getInitials } from "@/api/types";
+import {
+  AppButton,
+  Avatar,
+  Page,
+  Panel,
+  ScreenHeading,
+  TextField,
+} from "@/components/labassist-ui";
+import { colors } from "@/constants/labassist";
+import { useLabAssist } from "@/context/labassist-context";
 
 export default function ProfileScreen() {
   const router = useRouter();
   const { user, logout, refreshUser } = useLabAssist();
   const [refreshing, setRefreshing] = useState(false);
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [savingPassword, setSavingPassword] = useState(false);
 
   const handleRefresh = async () => {
@@ -26,46 +33,66 @@ export default function ProfileScreen() {
 
   const updatePassword = async () => {
     if (!currentPassword) {
-      Alert.alert('Password saat ini kosong', 'Masukkan password saat ini.');
+      Alert.alert("Password saat ini kosong", "Masukkan password saat ini.");
       return;
     }
     if (newPassword.length < 8) {
-      Alert.alert('Password belum valid', 'Password baru minimal 8 karakter.');
+      Alert.alert("Password belum valid", "Password baru minimal 8 karakter.");
       return;
     }
     if (newPassword !== confirmPassword) {
-      Alert.alert('Konfirmasi tidak cocok', 'Pastikan password baru dan konfirmasi sama.');
+      Alert.alert(
+        "Konfirmasi tidak cocok",
+        "Pastikan password baru dan konfirmasi sama.",
+      );
       return;
     }
     setSavingPassword(true);
     try {
-      const result = await authApi.changePassword({ currentPassword, newPassword });
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      Alert.alert('Berhasil', result.message || 'Password berhasil diperbarui.');
+      const result = await authApi.changePassword({
+        currentPassword,
+        newPassword,
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      Alert.alert(
+        "Berhasil",
+        result.message || "Password berhasil diperbarui.",
+      );
     } catch (err) {
-      Alert.alert('Gagal mengubah password', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+      Alert.alert(
+        "Gagal mengubah password",
+        err instanceof ApiError ? err.message : "Terjadi kesalahan.",
+      );
     } finally {
       setSavingPassword(false);
     }
   };
 
   const handleLogout = () => {
-    Alert.alert('Keluar dari akun?', 'Sesi akun ini akan diakhiri.', [
-      { text: 'Batal', style: 'cancel' },
+    Alert.alert("Keluar dari akun?", "Sesi akun ini akan diakhiri.", [
+      { text: "Batal", style: "cancel" },
       {
-        text: 'Keluar',
+        text: "Keluar",
         onPress: async () => {
           await logout();
-          router.replace('/login');
+          router.replace("/login");
         },
       },
     ]);
   };
 
-  const roleLabel = user?.role === 'admin' ? 'Koordinator Laboratorium' : 'Asisten Laboratorium';
-  const statusLabel = user?.status === 'active' ? 'Aktif' : user?.status === 'pending' ? 'Menunggu' : 'Nonaktif';
+  const roleLabel =
+    user?.role === "admin"
+      ? "Koordinator Laboratorium"
+      : "Asisten Laboratorium";
+  const statusLabel =
+    user?.status === "active"
+      ? "Aktif"
+      : user?.status === "pending"
+        ? "Menunggu"
+        : "Nonaktif";
 
   return (
     <Page refreshing={refreshing} onRefresh={() => void handleRefresh()}>
@@ -77,23 +104,28 @@ export default function ProfileScreen() {
       <Panel style={styles.profileCard}>
         <View style={styles.cover} />
         <View style={styles.profileInfo}>
-          <Avatar initials={getInitials(user?.name || 'LA')} large />
+          <Avatar initials={getInitials(user?.name || "LA")} large />
           <View style={styles.activeBadge}>
             <View style={styles.activeDot} />
             <Text style={styles.activeText}>{statusLabel}</Text>
           </View>
-          <Text style={styles.name}>{user?.name || '—'}</Text>
+          <Text style={styles.name}>{user?.name || "—"}</Text>
           <Text style={styles.role}>
-            {roleLabel} · {user?.division || '—'}
+            {roleLabel} · {user?.division || "—"}
           </Text>
           {user?.createdAt ? (
-            <Text style={styles.memberSince}>Bergabung {formatIsoDate(user.createdAt)}</Text>
+            <Text style={styles.memberSince}>
+              Bergabung {formatIsoDate(user.createdAt)}
+            </Text>
           ) : null}
         </View>
-        <ProfileDetail label="NIM" value={user?.nim || '—'} />
-        <ProfileDetail label="Email" value={user?.email || '—'} />
-        <ProfileDetail label="Nomor WhatsApp" value={user?.phone || '—'} />
-        <ProfileDetail label="Divisi laboratorium" value={user?.division || '—'} />
+        <ProfileDetail label="NIM" value={user?.nim || "—"} />
+        <ProfileDetail label="Email" value={user?.email || "—"} />
+        <ProfileDetail label="Nomor WhatsApp" value={user?.phone || "—"} />
+        <ProfileDetail
+          label="Divisi laboratorium"
+          value={user?.division || "—"}
+        />
         <ProfileDetail label="Peran" value={roleLabel} />
       </Panel>
 
@@ -121,7 +153,7 @@ export default function ProfileScreen() {
           placeholder="Ulangi password baru"
         />
         <AppButton
-          title={savingPassword ? 'Menyimpan...' : 'Simpan password'}
+          title={savingPassword ? "Menyimpan..." : "Simpan password"}
           disabled={savingPassword}
           onPress={updatePassword}
         />
@@ -129,14 +161,18 @@ export default function ProfileScreen() {
 
       <Panel style={styles.otherPanel}>
         <Text style={styles.sectionTitle}>Lainnya</Text>
-        {user?.role === 'admin' ? (
+        {user?.role === "admin" ? (
           <AppButton
             title="Panel Koordinator"
             variant="outline"
-            onPress={() => router.push('/admin')}
+            onPress={() => router.push("/admin")}
           />
         ) : null}
-        <AppButton title="Keluar dari akun" variant="danger" onPress={handleLogout} />
+        <AppButton
+          title="Keluar dari akun"
+          variant="danger"
+          onPress={handleLogout}
+        />
       </Panel>
     </Page>
   );
@@ -152,19 +188,50 @@ function ProfileDetail({ label, value }: { label: string; value: string }) {
 }
 
 const styles = StyleSheet.create({
-  profileCard: { padding: 0, overflow: 'hidden' },
-  cover: { height: 74, backgroundColor: '#218D76' },
-  profileInfo: { paddingHorizontal: 17, paddingBottom: 16, borderBottomWidth: 1, borderBottomColor: colors.line },
-  activeBadge: { position: 'absolute', top: 16, right: 15, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 12, backgroundColor: colors.greenSoft },
-  activeDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.green },
-  activeText: { color: colors.greenDark, fontSize: 10, fontWeight: '700' },
-  name: { marginTop: 10, color: colors.ink, fontSize: 17, fontWeight: '800' },
+  profileCard: { padding: 0, overflow: "hidden" },
+  cover: { height: 74, backgroundColor: "#218D76" },
+  profileInfo: {
+    paddingHorizontal: 17,
+    paddingBottom: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.line,
+  },
+  activeBadge: {
+    position: "absolute",
+    top: 16,
+    right: 15,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 12,
+    backgroundColor: colors.greenSoft,
+  },
+  activeDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: colors.green,
+  },
+  activeText: { color: colors.greenDark, fontSize: 10, fontWeight: "700" },
+  name: { marginTop: 10, color: colors.ink, fontSize: 17, fontWeight: "800" },
   role: { marginTop: 4, color: colors.muted, fontSize: 12 },
   memberSince: { marginTop: 8, color: colors.softMuted, fontSize: 10 },
-  detailRow: { paddingHorizontal: 17, paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: '#F1F3F5' },
+  detailRow: {
+    paddingHorizontal: 17,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: "#F1F3F5",
+  },
   detailLabel: { color: colors.softMuted, fontSize: 10 },
-  detailValue: { marginTop: 5, color: '#526075', fontSize: 12, fontWeight: '600' },
+  detailValue: {
+    marginTop: 5,
+    color: "#526075",
+    fontSize: 12,
+    fontWeight: "600",
+  },
   passwordPanel: { gap: 13 },
-  sectionTitle: { color: '#28354A', fontSize: 16, fontWeight: '700' },
+  sectionTitle: { color: "#28354A", fontSize: 16, fontWeight: "700" },
   otherPanel: { gap: 10 },
 });

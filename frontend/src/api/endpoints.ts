@@ -108,6 +108,12 @@ export const scheduleApi = {
       body: payload,
     });
   },
+  update(kind: BackendScheduleKind, id: string, payload: CreateSchedulePayload) {
+    return apiRequest<{ id: string; message: string }>(`/schedules/${kind}/${id}`, {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
   remove(kind: BackendScheduleKind, id: string) {
     return apiRequest<{ message: string }>(`/schedules/${kind}/${id}`, {
       method: 'DELETE',

@@ -37,6 +37,7 @@ export type ApiSchedule = {
   lecturer: string | null;
   semester: string | null;
   people: string;
+  assistantIds: number[];
   status: 'scheduled' | 'completed' | 'missed' | 'excused' | string;
   sessionStatus: 'in_progress' | 'completed' | 'incomplete' | null;
   arrivalStatus: 'on_time' | 'late' | null;

@@ -126,6 +126,7 @@ export default function AdminScreen() {
   const [scheduleSemester, setScheduleSemester] = useState('');
   const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null);
   const [savingSchedule, setSavingSchedule] = useState(false);
+  const [editingSchedule, setEditingSchedule] = useState<ApiSchedule | null>(null);
 
   const loadAdminData = useCallback(async (isRefresh = false) => {
     if (isRefresh) {
@@ -439,7 +440,47 @@ export default function AdminScreen() {
     );
   };
 
-  const addSchedule = async () => {
+  const resetScheduleForm = () => {
+    setScheduleName('');
+    setScheduleClass('');
+    setScheduleDate(null);
+    setScheduleStartTime(null);
+    setScheduleEndTime(null);
+    setScheduleRoom('');
+    setScheduleLecturer('');
+    setSelectedAssistantIds([]);
+    setScheduleSemester('');
+    setEditingSchedule(null);
+    setShowNewSchedule(false);
+  };
+
+  const editSchedule = (item: ApiSchedule) => {
+    setEditingSchedule(item);
+    setScheduleKind(item.kind === 'picket' ? 'Piket' : 'Mengajar');
+    setScheduleName(item.kind === 'teaching' ? item.title : '');
+    setScheduleClass(item.className ?? '');
+    setScheduleDate(new Date(`${item.date}T12:00:00`));
+    if (item.kind === 'teaching') {
+      const [startHour, startMinute] = item.startTime.split(':').map(Number);
+      const [endHour, endMinute] = item.endTime.split(':').map(Number);
+      const startTime = new Date();
+      startTime.setHours(startHour, startMinute, 0, 0);
+      const endTime = new Date();
+      endTime.setHours(endHour, endMinute, 0, 0);
+      setScheduleStartTime(startTime);
+      setScheduleEndTime(endTime);
+    } else {
+      setScheduleStartTime(null);
+      setScheduleEndTime(null);
+    }
+    setScheduleRoom(item.location);
+    setScheduleLecturer(item.lecturer ?? '');
+    setSelectedAssistantIds(item.assistantIds ?? []);
+    setScheduleSemester(item.semester ?? '');
+    setShowNewSchedule(true);
+  };
+
+  const saveSchedule = async () => {
     if (!scheduleDate || !scheduleRoom.trim() || selectedAssistantIds.length === 0) {
       Alert.alert(
         'Data belum lengkap',
@@ -454,12 +495,17 @@ export default function AdminScreen() {
     setSavingSchedule(true);
     try {
       if (scheduleKind === 'Piket') {
-        await scheduleApi.create({
+        const payload = {
           kind: 'picket',
           date: dateKey,
           roomName: scheduleRoom.trim(),
           assistantIds: selectedAssistantIds,
-        });
+        } as const;
+        if (editingSchedule) {
+          await scheduleApi.update('picket', editingSchedule.id, payload);
+        } else {
+          await scheduleApi.create(payload);
+        }
       } else {
         if (
           !scheduleName.trim() ||
@@ -483,7 +529,7 @@ export default function AdminScreen() {
           setSavingSchedule(false);
           return;
         }
-        await scheduleApi.create({
+        const payload = {
           kind: 'teaching',
           date: dateKey,
           roomName: scheduleRoom.trim(),
@@ -494,24 +540,24 @@ export default function AdminScreen() {
           endTime: formatTime(scheduleEndTime),
           lecturerName: scheduleLecturer.trim(),
           semester: scheduleSemester.trim(),
-        });
+        } as const;
+        if (editingSchedule) {
+          await scheduleApi.update('teaching', editingSchedule.id, payload);
+        } else {
+          await scheduleApi.create(payload);
+        }
       }
 
-      setScheduleName('');
-      setScheduleClass('');
-      setScheduleDate(null);
-      setScheduleStartTime(null);
-      setScheduleEndTime(null);
-      setScheduleRoom('');
-      setScheduleLecturer('');
-      setSelectedAssistantIds([]);
-      setScheduleSemester('');
-      setShowNewSchedule(false);
+      const wasEditing = Boolean(editingSchedule);
+      resetScheduleForm();
       bumpDataVersion();
       await loadAdminData(true);
-      Alert.alert('Berhasil', 'Jadwal baru berhasil dibuat.');
+      Alert.alert('Berhasil', wasEditing ? 'Jadwal berhasil diperbarui.' : 'Jadwal baru berhasil dibuat.');
     } catch (err) {
-      Alert.alert('Gagal membuat jadwal', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+      Alert.alert(
+        editingSchedule ? 'Gagal memperbarui jadwal' : 'Gagal membuat jadwal',
+        err instanceof ApiError ? err.message : 'Terjadi kesalahan.',
+      );
     } finally {
       setSavingSchedule(false);
     }
@@ -525,6 +571,7 @@ export default function AdminScreen() {
         onPress: async () => {
           try {
             await scheduleApi.remove(item.kind, item.id);
+            if (editingSchedule?.id === item.id) resetScheduleForm();
             bumpDataVersion();
             await loadAdminData(true);
           } catch (err) {
@@ -929,14 +976,20 @@ export default function AdminScreen() {
 
         {tab === 'Jadwal' ? (
           <>
-            <ChoiceChips
-              label="Jenis jadwal"
-              options={['Piket', 'Mengajar']}
-              selected={scheduleKind}
-              onSelect={(value) => {
-                if (value === 'Piket' || value === 'Mengajar') setScheduleKind(value);
-              }}
-            />
+            {editingSchedule ? (
+              <Text style={styles.fixedHoursNote}>
+                Mengubah jadwal {editingSchedule.kind === 'picket' ? 'piket' : 'mengajar'}.
+              </Text>
+            ) : (
+              <ChoiceChips
+                label="Jenis jadwal"
+                options={['Piket', 'Mengajar']}
+                selected={scheduleKind}
+                onSelect={(value) => {
+                  if (value === 'Piket' || value === 'Mengajar') setScheduleKind(value);
+                }}
+              />
+            )}
             {uniqueSchedules.length ? (
               uniqueSchedules.map((item) => (
                 <View key={`${item.kind}-${item.id}`} style={styles.scheduleRow}>
@@ -944,9 +997,14 @@ export default function AdminScreen() {
                     <Text style={styles.scheduleKind}>
                       {item.kind === 'picket' ? 'Jadwal Piket' : 'Jadwal Mengajar'}
                     </Text>
-                    <Pressable onPress={() => archiveSchedule(item)}>
-                      <Text style={styles.archiveLink}>Arsipkan</Text>
-                    </Pressable>
+                    <View style={styles.scheduleActions}>
+                      <Pressable onPress={() => editSchedule(item)}>
+                        <Text style={styles.editLink}>Ubah</Text>
+                      </Pressable>
+                      <Pressable onPress={() => archiveSchedule(item)}>
+                        <Text style={styles.archiveLink}>Arsipkan</Text>
+                      </Pressable>
+                    </View>
                   </View>
                   <Text style={styles.requestTitle}>
                     {item.title}
@@ -966,7 +1024,13 @@ export default function AdminScreen() {
             <AppButton
               title={showNewSchedule ? 'Tutup form' : 'Tambah jadwal'}
               variant="outline"
-              onPress={() => setShowNewSchedule((visible) => !visible)}
+              onPress={() => {
+                if (showNewSchedule) {
+                  resetScheduleForm();
+                } else {
+                  setShowNewSchedule(true);
+                }
+              }}
             />
             {showNewSchedule ? (
               <View style={styles.newScheduleForm}>
@@ -1075,9 +1139,15 @@ export default function AdminScreen() {
                 </View>
 
                 <AppButton
-                  title={savingSchedule ? 'Menyimpan...' : 'Simpan jadwal'}
+                  title={
+                    savingSchedule
+                      ? 'Menyimpan...'
+                      : editingSchedule
+                        ? 'Simpan perubahan'
+                        : 'Simpan jadwal'
+                  }
                   disabled={savingSchedule}
-                  onPress={() => void addSchedule()}
+                  onPress={() => void saveSchedule()}
                 />
               </View>
             ) : null}
@@ -1214,7 +1284,9 @@ const styles = StyleSheet.create({
   empty: { paddingVertical: 15, color: colors.muted, fontSize: 12, textAlign: 'center' },
   scheduleRow: { paddingVertical: 10, borderTopWidth: 1, borderTopColor: colors.line, gap: 5 },
   scheduleHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  scheduleActions: { flexDirection: 'row', gap: 12 },
   scheduleKind: { color: colors.greenDark, fontSize: 10, fontWeight: '700' },
+  editLink: { color: colors.greenDark, fontSize: 11, fontWeight: '700' },
   archiveLink: { color: colors.red, fontSize: 11, fontWeight: '700' },
   newScheduleForm: { gap: 12, paddingTop: 12 },
   timeFieldsRow: { flexDirection: 'row', gap: 10 },
