@@ -15,6 +15,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
+import { AuthenticatedImage } from "@/components/authenticated-image";
 import { colors } from "@/constants/labassist";
 
 export function Page({
@@ -299,16 +300,26 @@ export function DemoNotice({ children }: PropsWithChildren) {
 
 export function Avatar({
   initials,
+  avatarUrl,
   large = false,
 }: {
   initials: string;
+  avatarUrl?: string | null;
   large?: boolean;
 }) {
   return (
     <View style={[styles.avatar, large && styles.avatarLarge]}>
-      <Text style={[styles.avatarText, large && styles.avatarTextLarge]}>
-        {initials}
-      </Text>
+      {avatarUrl ? (
+        <AuthenticatedImage
+          path={avatarUrl}
+          style={styles.avatarImage}
+          contentFit="cover"
+        />
+      ) : (
+        <Text style={[styles.avatarText, large && styles.avatarTextLarge]}>
+          {initials}
+        </Text>
+      )}
     </View>
   );
 }
@@ -520,12 +531,14 @@ const styles = StyleSheet.create({
   avatar: {
     width: 35,
     height: 35,
+    overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
     borderRadius: 12,
     backgroundColor: "#F3DFC7",
   },
   avatarLarge: { width: 65, height: 65, borderRadius: 20 },
+  avatarImage: { width: "100%", height: "100%" },
   avatarText: { color: "#72512E", fontSize: 11, fontWeight: "800" },
   avatarTextLarge: { fontSize: 18 },
   divider: { height: 1, backgroundColor: "#F0F2F5" },

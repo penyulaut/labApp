@@ -67,4 +67,6 @@ jobs:
             docker logs --tail 50 labassist-backend
             throw "Backend health check gagal di http://127.0.0.1:2045/api/health"
           }
-          Write-Host "Backend sehat dan berjalan di port 2045."
+          docker compose -p labassist exec -T backend npm run migrate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Backend sehat, migrasi diterapkan, dan berjalan di port 2045."

@@ -1,5 +1,5 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
@@ -28,7 +28,7 @@ import { showAlert } from '@/utils/alert';
 
 export default function LeaveScreen() {
   const router = useRouter();
-  const { user, evidencePhoto, setEvidencePhoto, bumpDataVersion } = useLabAssist();
+  const { user, evidencePhoto, setEvidencePhoto, dataVersion, bumpDataVersion } = useLabAssist();
   const [schedules, setSchedules] = useState<ApiSchedule[]>([]);
   const [leaves, setLeaves] = useState<LeaveRequestItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -40,10 +40,10 @@ export default function LeaveScreen() {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const loadData = useCallback(async (isRefresh = false) => {
+  const loadData = useCallback(async (isRefresh = false, silent = false) => {
     if (isRefresh) {
       setRefreshing(true);
-    } else {
+    } else if (!silent) {
       setLoading(true);
     }
     try {
@@ -54,7 +54,9 @@ export default function LeaveScreen() {
       setSchedules(scheduleList);
       setLeaves(leaveList);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Gagal memuat data izin.');
+      if (!silent) {
+        setError(err instanceof ApiError ? err.message : 'Gagal memuat data izin.');
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -67,6 +69,14 @@ export default function LeaveScreen() {
       void loadData(false);
     }, [loadData, user]),
   );
+
+  useEffect(() => {
+    if (!user || dataVersion === 0) return;
+    const timer = setTimeout(() => {
+      void loadData(false, true);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [dataVersion, loadData, user]);
 
   const eligibleSchedules = useMemo(
     () =>

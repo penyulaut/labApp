@@ -15,6 +15,7 @@ export type User = {
   division: string;
   role: UserRole;
   status: UserStatus;
+  avatarUrl?: string | null;
   createdAt: string;
 };
 
@@ -57,6 +58,31 @@ export type ApiAnnouncement = {
   createdAt: string;
   author: string;
   role: UserRole | string;
+  authorAvatarUrl?: string | null;
+  commentCount?: number;
+};
+
+export type AnnouncementComment = {
+  id: string;
+  announcementId: string;
+  userId: number;
+  author: string;
+  role: UserRole | string;
+  avatarUrl?: string | null;
+  content: string;
+  createdAt: string;
+};
+
+export type UtilityLink = {
+  id: string;
+  title: string;
+  description: string;
+  url: string;
+  category: string;
+  sortOrder: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type DashboardResponse = {
@@ -71,6 +97,7 @@ export type DashboardResponse = {
   }[];
   stats: DashboardStats;
   announcements: ApiAnnouncement[];
+  utilities?: UtilityLink[];
 };
 
 export type AssistantOption = {
@@ -78,6 +105,7 @@ export type AssistantOption = {
   nim: string;
   name: string;
   division: string;
+  avatarUrl?: string | null;
 };
 
 export type ApiPicketChecklist = {

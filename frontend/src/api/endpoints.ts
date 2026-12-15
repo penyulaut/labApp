@@ -6,6 +6,7 @@ import {
   mapPicketChecklistToApi,
   type AdminLeaveItem,
   type AdminSettings,
+  type AnnouncementComment,
   type ApiAnnouncement,
   type ApiSchedule,
   type AssistantOption,
@@ -17,6 +18,7 @@ import {
   type LeaveType,
   type SwapRequestItem,
   type User,
+  type UtilityLink,
 } from './types';
 
 export const authApi = {
@@ -68,6 +70,19 @@ export const authApi = {
     return apiRequest<{ message: string }>('/me/password', {
       method: 'PATCH',
       body: input,
+    });
+  },
+  async uploadAvatar(photoUri: string) {
+    const formData = new FormData();
+    await appendPhotoToFormData(formData, 'photo', photoUri);
+    return apiRequest<User>('/me/avatar', {
+      method: 'POST',
+      formData,
+    });
+  },
+  deleteAvatar() {
+    return apiRequest<User>('/me/avatar', {
+      method: 'DELETE',
     });
   },
 };
@@ -135,6 +150,26 @@ export const announcementApi = {
     return apiRequest<{ message: string }>(`/announcements/${id}`, {
       method: 'DELETE',
     });
+  },
+  listComments(id: string) {
+    return apiRequest<AnnouncementComment[]>(`/announcements/${id}/comments`);
+  },
+  createComment(id: string, content: string) {
+    return apiRequest<AnnouncementComment>(`/announcements/${id}/comments`, {
+      method: 'POST',
+      body: { content: content.trim() },
+    });
+  },
+  deleteComment(id: string, commentId: string) {
+    return apiRequest<{ message: string }>(`/announcements/${id}/comments/${commentId}`, {
+      method: 'DELETE',
+    });
+  },
+};
+
+export const utilityApi = {
+  list() {
+    return apiRequest<UtilityLink[]>('/utilities');
   },
 };
 
@@ -328,6 +363,47 @@ export const adminApi = {
     return apiRequest<Record<string, number>>('/admin/settings', {
       method: 'PATCH',
       body: payload,
+    });
+  },
+  listUtilities() {
+    return apiRequest<UtilityLink[]>('/admin/utilities');
+  },
+  createUtility(input: {
+    title: string;
+    description?: string;
+    url: string;
+    category?: string;
+    isActive?: boolean;
+  }) {
+    return apiRequest<UtilityLink>('/admin/utilities', {
+      method: 'POST',
+      body: input,
+    });
+  },
+  updateUtility(
+    id: string,
+    input: {
+      title?: string;
+      description?: string;
+      url?: string;
+      category?: string;
+      isActive?: boolean;
+    },
+  ) {
+    return apiRequest<UtilityLink>(`/admin/utilities/${id}`, {
+      method: 'PATCH',
+      body: input,
+    });
+  },
+  reorderUtilities(orderedIds: string[]) {
+    return apiRequest<{ message: string }>('/admin/utilities/reorder', {
+      method: 'PATCH',
+      body: { orderedIds },
+    });
+  },
+  deleteUtility(id: string) {
+    return apiRequest<{ message: string }>(`/admin/utilities/${id}`, {
+      method: 'DELETE',
     });
   },
 };

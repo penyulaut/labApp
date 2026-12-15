@@ -1,5 +1,5 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
@@ -15,6 +15,7 @@ import {
   type AssistantOption,
   type SwapRequestItem,
   type User,
+  type UtilityLink,
   formatIsoDate,
 } from '@/api/types';
 import {
@@ -37,6 +38,7 @@ type AdminTab =
   | 'Izin'
   | 'Jadwal'
   | 'Pengumuman'
+  | 'Utilitas'
   | 'Pengaturan';
 type PickerTarget = 'date' | 'startTime' | 'endTime';
 type AdminSettingKey =
@@ -88,7 +90,7 @@ function toAdminSettingDraft(settings: AdminSettings): AdminSettingDraft {
 
 export default function AdminScreen() {
   const router = useRouter();
-  const { user, bumpDataVersion, logout } = useLabAssist();
+  const { user, dataVersion, bumpDataVersion, logout } = useLabAssist();
   const [tab, setTab] = useState<AdminTab>('Akun');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -104,6 +106,14 @@ export default function AdminScreen() {
   const [schedules, setSchedules] = useState<ApiSchedule[]>([]);
   const [assistants, setAssistants] = useState<AssistantOption[]>([]);
   const [announcements, setAnnouncements] = useState<ApiAnnouncement[]>([]);
+  const [utilities, setUtilities] = useState<UtilityLink[]>([]);
+  const [showUtilityForm, setShowUtilityForm] = useState(false);
+  const [editingUtility, setEditingUtility] = useState<UtilityLink | null>(null);
+  const [utilityTitle, setUtilityTitle] = useState('');
+  const [utilityUrl, setUtilityUrl] = useState('');
+  const [utilityCategory, setUtilityCategory] = useState('Form');
+  const [utilityDescription, setUtilityDescription] = useState('');
+  const [savingUtility, setSavingUtility] = useState(false);
   const [settingValues, setSettingValues] = useState<AdminSettingDraft>(DEFAULT_ADMIN_SETTINGS);
   const [expandedLeavePhotoId, setExpandedLeavePhotoId] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -128,13 +138,15 @@ export default function AdminScreen() {
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<ApiSchedule | null>(null);
 
-  const loadAdminData = useCallback(async (isRefresh = false) => {
+  const loadAdminData = useCallback(async (isRefresh = false, silent = false) => {
     if (isRefresh) {
       setRefreshing(true);
-    } else {
+    } else if (!silent) {
       setLoading(true);
     }
-    setError('');
+    if (!silent) {
+      setError('');
+    }
     try {
       const [
         usersPending,
@@ -144,6 +156,7 @@ export default function AdminScreen() {
         scheduleList,
         assistantList,
         announcementList,
+        utilityList,
         settings,
       ] =
         await Promise.all([
@@ -154,6 +167,7 @@ export default function AdminScreen() {
           scheduleApi.list(),
           assistantApi.list(),
           announcementApi.list(),
+          adminApi.listUtilities(),
           adminApi.getSettings(),
         ]);
       setPendingUsers(usersPending);
@@ -163,9 +177,12 @@ export default function AdminScreen() {
       setSchedules(scheduleList);
       setAssistants(assistantList);
       setAnnouncements(announcementList);
+      setUtilities(utilityList);
       setSettingValues(toAdminSettingDraft(settings));
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Gagal memuat data admin.');
+      if (!silent) {
+        setError(err instanceof ApiError ? err.message : 'Gagal memuat data admin.');
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -178,6 +195,14 @@ export default function AdminScreen() {
       void loadAdminData(false);
     }, [loadAdminData, user]),
   );
+
+  useEffect(() => {
+    if (!user || user.role !== 'admin' || dataVersion === 0) return;
+    const timer = setTimeout(() => {
+      void loadAdminData(false, true);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [dataVersion, loadAdminData, user]);
 
   const uniqueSchedules = useMemo(() => {
     const seen = new Set<string>();
@@ -434,6 +459,132 @@ export default function AdminScreen() {
     }
   };
 
+  const resetUtilityForm = () => {
+    setEditingUtility(null);
+    setUtilityTitle('');
+    setUtilityUrl('');
+    setUtilityCategory('Form');
+    setUtilityDescription('');
+    setShowUtilityForm(false);
+  };
+
+  const openEditUtility = (item: UtilityLink) => {
+    setEditingUtility(item);
+    setUtilityTitle(item.title);
+    setUtilityUrl(item.url);
+    setUtilityCategory(item.category || 'Form');
+    setUtilityDescription(item.description || '');
+    setShowUtilityForm(true);
+  };
+
+  const saveUtility = async () => {
+    if (utilityTitle.trim().length < 2 || !/^https?:\/\//i.test(utilityUrl.trim())) {
+      showAlert(
+        'Data belum valid',
+        'Judul minimal 2 karakter dan URL harus diawali http:// atau https://.',
+      );
+      return;
+    }
+    setSavingUtility(true);
+    try {
+      if (editingUtility) {
+        await adminApi.updateUtility(editingUtility.id, {
+          title: utilityTitle.trim(),
+          url: utilityUrl.trim(),
+          category: utilityCategory.trim() || 'Form',
+          description: utilityDescription.trim(),
+        });
+      } else {
+        await adminApi.createUtility({
+          title: utilityTitle.trim(),
+          url: utilityUrl.trim(),
+          category: utilityCategory.trim() || 'Form',
+          description: utilityDescription.trim(),
+          isActive: true,
+        });
+      }
+      resetUtilityForm();
+      bumpDataVersion();
+      await loadAdminData(true);
+      showAlert(
+        'Berhasil',
+        editingUtility ? 'Tautan utilitas diperbarui.' : 'Tautan utilitas ditambahkan.',
+      );
+    } catch (err) {
+      showAlert(
+        'Gagal menyimpan utilitas',
+        err instanceof ApiError ? err.message : 'Terjadi kesalahan.',
+      );
+    } finally {
+      setSavingUtility(false);
+    }
+  };
+
+  const moveUtility = async (index: number, direction: -1 | 1) => {
+    const targetIndex = index + direction;
+    if (targetIndex < 0 || targetIndex >= utilities.length) return;
+    const next = [...utilities];
+    const [moved] = next.splice(index, 1);
+    next.splice(targetIndex, 0, moved);
+    setUtilities(next);
+    setBusyKey(`utility-reorder-${moved.id}`);
+    try {
+      await adminApi.reorderUtilities(next.map((item) => item.id));
+      bumpDataVersion();
+    } catch (err) {
+      await loadAdminData(true);
+      showAlert(
+        'Gagal mengubah urutan',
+        err instanceof ApiError ? err.message : 'Terjadi kesalahan.',
+      );
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const toggleUtilityActive = async (item: UtilityLink) => {
+    setBusyKey(`utility-toggle-${item.id}`);
+    try {
+      await adminApi.updateUtility(item.id, { isActive: !item.isActive });
+      bumpDataVersion();
+      await loadAdminData(true);
+    } catch (err) {
+      showAlert(
+        'Gagal mengubah status tautan',
+        err instanceof ApiError ? err.message : 'Terjadi kesalahan.',
+      );
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const deleteUtility = (item: UtilityLink) => {
+    showAlert('Hapus tautan utilitas?', `${item.title} akan dihapus permanen.`, [
+      { text: 'Batal', style: 'cancel' },
+      {
+        text: 'Hapus',
+        onPress: async () => {
+          setBusyKey(`utility-delete-${item.id}`);
+          try {
+            await adminApi.deleteUtility(item.id);
+            if (editingUtility?.id === item.id) {
+              resetUtilityForm();
+            }
+            bumpDataVersion();
+            await loadAdminData(true);
+          } catch (err) {
+            showAlert(
+              'Gagal menghapus utilitas',
+              err instanceof ApiError ? err.message : 'Terjadi kesalahan.',
+            );
+          } finally {
+            setBusyKey(null);
+          }
+        },
+      },
+    ]);
+  };
+
   const toggleAssistant = (id: number) => {
     setSelectedAssistantIds((current) =>
       current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
@@ -616,7 +767,7 @@ export default function AdminScreen() {
 
       <View style={styles.tabs}>
         {(
-          ['Akun', 'Asisten', 'Tukar jadwal', 'Izin', 'Jadwal', 'Pengumuman', 'Pengaturan'] as AdminTab[]
+          ['Akun', 'Asisten', 'Tukar jadwal', 'Izin', 'Jadwal', 'Pengumuman', 'Utilitas', 'Pengaturan'] as AdminTab[]
         ).map((item) => (
           <Pressable
             key={item}
@@ -641,7 +792,9 @@ export default function AdminScreen() {
                   ? 'Jadwal laboratorium'
                   : tab === 'Pengumuman'
                     ? 'Pengumuman laboratorium'
-                    : 'Pengaturan absensi'}
+                    : tab === 'Utilitas'
+                      ? 'Utilitas & Tautan Form'
+                      : 'Pengaturan absensi'}
         </Text>
 
         {loading && !schedules.length && !pendingUsers.length && !managedAssistants.length && !swaps.length && !leaves.length ? (
@@ -974,6 +1127,129 @@ export default function AdminScreen() {
           </View>
         ) : null}
 
+        {tab === 'Utilitas' ? (
+          <>
+            <AppButton
+              title={showUtilityForm ? 'Tutup form' : 'Tambah tautan'}
+              variant="outline"
+              onPress={() => {
+                if (showUtilityForm) {
+                  resetUtilityForm();
+                } else {
+                  setShowUtilityForm(true);
+                }
+              }}
+            />
+            {showUtilityForm ? (
+              <View style={styles.newScheduleForm}>
+                <TextField
+                  label="Judul tautan / form"
+                  value={utilityTitle}
+                  onChangeText={setUtilityTitle}
+                  placeholder="Contoh: Form Pengajuan Inventaris"
+                />
+                <TextField
+                  label="URL tujuan (http:// atau https://)"
+                  value={utilityUrl}
+                  onChangeText={setUtilityUrl}
+                  autoCapitalize="none"
+                  placeholder="https://forms.gle/..."
+                />
+                <ChoiceChips
+                  label="Kategori"
+                  options={['Form', 'Dokumen', 'Portal', 'Lainnya']}
+                  selected={utilityCategory}
+                  onSelect={setUtilityCategory}
+                />
+                <TextField
+                  label="Deskripsi singkat (opsional)"
+                  value={utilityDescription}
+                  onChangeText={setUtilityDescription}
+                  multiline
+                  placeholder="Keterangan singkat untuk asisten"
+                />
+                <AppButton
+                  title={
+                    savingUtility
+                      ? 'Menyimpan...'
+                      : editingUtility
+                        ? 'Simpan perubahan'
+                        : 'Tambah tautan'
+                  }
+                  disabled={savingUtility}
+                  onPress={() => void saveUtility()}
+                />
+              </View>
+            ) : null}
+
+            {utilities.length ? (
+              utilities.map((item, index) => (
+                <View key={item.id} style={styles.scheduleRow}>
+                  <View style={styles.scheduleHeader}>
+                    <Text style={styles.scheduleKind}>
+                      #{index + 1} · {item.category} · {item.isActive ? 'Aktif' : 'Nonaktif'}
+                    </Text>
+                    <View style={styles.scheduleActions}>
+                      <Pressable
+                        disabled={index === 0 || busyKey !== null}
+                        onPress={() => void moveUtility(index, -1)}>
+                        <Text
+                          style={[
+                            styles.editLink,
+                            (index === 0 || busyKey !== null) && styles.disabledAction,
+                          ]}>
+                          ↑ Naik
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        disabled={index === utilities.length - 1 || busyKey !== null}
+                        onPress={() => void moveUtility(index, 1)}>
+                        <Text
+                          style={[
+                            styles.editLink,
+                            (index === utilities.length - 1 || busyKey !== null) &&
+                              styles.disabledAction,
+                          ]}>
+                          ↓ Turun
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                  <Text style={styles.requestTitle}>{item.title}</Text>
+                  <Text style={styles.requestDetail}>{item.url}</Text>
+                  {item.description ? (
+                    <Text style={styles.requestDetail}>{item.description}</Text>
+                  ) : null}
+                  <View style={styles.actions}>
+                    <AppButton
+                      compact
+                      variant="outline"
+                      title="Edit"
+                      onPress={() => openEditUtility(item)}
+                    />
+                    <AppButton
+                      compact
+                      variant="outline"
+                      title={item.isActive ? 'Nonaktifkan' : 'Aktifkan'}
+                      disabled={busyKey === `utility-toggle-${item.id}`}
+                      onPress={() => void toggleUtilityActive(item)}
+                    />
+                    <AppButton
+                      compact
+                      variant="danger"
+                      title="Hapus"
+                      disabled={busyKey === `utility-delete-${item.id}`}
+                      onPress={() => deleteUtility(item)}
+                    />
+                  </View>
+                </View>
+              ))
+            ) : (
+              <Empty text="Belum ada tautan utilitas atau form." />
+            )}
+          </>
+        ) : null}
+
         {tab === 'Jadwal' ? (
           <>
             {editingSchedule ? (
@@ -1281,6 +1557,7 @@ const styles = StyleSheet.create({
   scheduleActions: { flexDirection: 'row', gap: 12 },
   scheduleKind: { color: colors.greenDark, fontSize: 10, fontWeight: '700' },
   editLink: { color: colors.greenDark, fontSize: 11, fontWeight: '700' },
+  disabledAction: { color: colors.softMuted },
   archiveLink: { color: colors.red, fontSize: 11, fontWeight: '700' },
   newScheduleForm: { gap: 12, paddingTop: 12 },
   timeFieldsRow: { flexDirection: 'row', gap: 10 },

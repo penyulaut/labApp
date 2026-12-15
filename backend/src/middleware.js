@@ -5,7 +5,7 @@ import { parseBearer } from './security.js';
 export const authenticate = asyncRoute(async (req, _res, next) => {
   const claims = parseBearer(req.get('authorization'));
   const users = await query(
-    `SELECT id, nim, name, email, phone, division, role, status, created_at, auth_version
+    `SELECT id, nim, name, email, phone, division, role, status, avatar_url, created_at, auth_version
      FROM users WHERE id = ? AND deleted_at IS NULL`,
     [claims.sub],
   );

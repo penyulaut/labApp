@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 
 import { ApiError } from '@/api/client';
-import { attendanceApi, scheduleApi } from '@/api/endpoints';
+import { attendanceApi, authApi, scheduleApi } from '@/api/endpoints';
 import { compressPhotoUnderLimit } from '@/api/photo';
 import type { ApiSchedule, BackendScheduleKind } from '@/api/types';
 import { AppButton, Page, Panel, ScreenHeading, TextField } from '@/components/labassist-ui';
@@ -31,22 +31,24 @@ export default function AttendanceScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ scheduleId?: string; kind?: string; mode?: string }>();
   const evidenceMode = params.mode === 'evidence';
+  const avatarMode = params.mode === 'avatar';
+  const captureOnlyMode = evidenceMode || avatarMode;
   const scheduleId = typeof params.scheduleId === 'string' ? params.scheduleId : '';
   const paramKind =
     params.kind === 'picket' || params.kind === 'teaching'
       ? (params.kind as BackendScheduleKind)
       : undefined;
 
-  const { selectedSchedule, setEvidencePhoto, bumpDataVersion } = useLabAssist();
+  const { selectedSchedule, setEvidencePhoto, updateUser, bumpDataVersion } = useLabAssist();
   const [schedule, setSchedule] = useState<ApiSchedule | null>(() => {
-    if (evidenceMode) return null;
+    if (captureOnlyMode) return null;
     if (selectedSchedule && (!scheduleId || selectedSchedule.id === scheduleId)) {
       return selectedSchedule;
     }
     return null;
   });
   const [loadingSchedule, setLoadingSchedule] = useState(
-    !evidenceMode && !schedule && Boolean(scheduleId),
+    !captureOnlyMode && !schedule && Boolean(scheduleId),
   );
 
   const isWeb = Platform.OS === 'web';
@@ -74,7 +76,7 @@ export default function AttendanceScreen() {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (evidenceMode || schedule || !scheduleId) {
+    if (captureOnlyMode || schedule || !scheduleId) {
       return;
     }
     let active = true;
@@ -100,9 +102,9 @@ export default function AttendanceScreen() {
     return () => {
       active = false;
     };
-  }, [evidenceMode, paramKind, schedule, scheduleId]);
+  }, [captureOnlyMode, paramKind, schedule, scheduleId]);
 
-  const isCheckOut = !evidenceMode && schedule?.sessionStatus === 'in_progress';
+  const isCheckOut = !captureOnlyMode && schedule?.sessionStatus === 'in_progress';
   const isTeaching = schedule?.kind === 'teaching';
 
   const processWebFile = async (file: File) => {
@@ -165,6 +167,23 @@ export default function AttendanceScreen() {
     if (evidenceMode) {
       setEvidencePhoto(photoUri);
       router.back();
+      return;
+    }
+    if (avatarMode) {
+      setSubmitting(true);
+      setError('');
+      try {
+        const updated = await authApi.uploadAvatar(photoUri);
+        await updateUser(updated);
+        bumpDataVersion();
+        showAlert('Foto profil diperbarui', 'Foto profil Anda sudah disimpan.', [
+          { text: 'Selesai', onPress: () => router.back() },
+        ]);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Gagal mengunggah foto profil.');
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
     if (!schedule) {
@@ -256,14 +275,16 @@ export default function AttendanceScreen() {
   return (
     <Page>
       <ScreenHeading
-        eyebrow={evidenceMode ? 'BUKTI PENDUKUNG' : 'PRESENSI LANGSUNG'}
-        title={evidenceMode ? 'Foto Bukti' : isCheckOut ? 'Absen Keluar' : 'Absen Masuk'}
+        eyebrow={avatarMode ? 'FOTO PROFIL' : evidenceMode ? 'BUKTI PENDUKUNG' : 'PRESENSI LANGSUNG'}
+        title={avatarMode ? 'Foto Profil' : evidenceMode ? 'Foto Bukti' : isCheckOut ? 'Absen Keluar' : 'Absen Masuk'}
         subtitle={
-          evidenceMode
-            ? 'Ambil foto dokumen pendukung menggunakan kamera.'
-            : schedule
-              ? `${schedule.title}${schedule.className ? ` · ${schedule.className}` : ''} · ${formatScheduleDate(schedule.date)}`
-              : 'Jadwal tidak ditemukan.'
+          avatarMode
+            ? 'Ambil foto untuk foto profil Anda.'
+            : evidenceMode
+              ? 'Ambil foto dokumen pendukung menggunakan kamera.'
+              : schedule
+                ? `${schedule.title}${schedule.className ? ` · ${schedule.className}` : ''} · ${formatScheduleDate(schedule.date)}`
+                : 'Jadwal tidak ditemukan.'
         }
         onBack={() => router.back()}
       />
@@ -327,13 +348,15 @@ export default function AttendanceScreen() {
               title={
                 submitting
                   ? 'Mengunggah...'
-                  : evidenceMode
-                    ? 'Gunakan foto'
-                    : isCheckOut
-                      ? 'Selesaikan absensi'
-                      : 'Kirim absen masuk'
+                  : avatarMode
+                    ? 'Simpan foto profil'
+                    : evidenceMode
+                      ? 'Gunakan foto'
+                      : isCheckOut
+                        ? 'Selesaikan absensi'
+                        : 'Kirim absen masuk'
               }
-              disabled={submitting || (!evidenceMode && !schedule)}
+              disabled={submitting || (!captureOnlyMode && !schedule)}
               onPress={() => void submit()}
             />
           </View>
@@ -352,7 +375,7 @@ export default function AttendanceScreen() {
         ) : null}
       </Panel>
 
-      {!evidenceMode && schedule ? (
+      {!captureOnlyMode && schedule ? (
         <Panel style={styles.detailPanel}>
           <Text style={styles.detailTitle}>Detail jadwal</Text>
           <DetailRow label="Aktivitas" value={schedule.title} />
@@ -366,7 +389,7 @@ export default function AttendanceScreen() {
         </Panel>
       ) : null}
 
-      {!evidenceMode && isCheckOut && schedule ? (
+      {!captureOnlyMode && isCheckOut && schedule ? (
         <Panel style={styles.formPanel}>
           <Text style={styles.detailTitle}>
             {isTeaching ? 'Berita Acara Praktikum' : 'Log kegiatan piket'}
