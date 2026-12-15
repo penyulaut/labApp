@@ -1,12 +1,11 @@
-import { DateTimePicker } from '@expo/ui/community/datetime-picker';
-import { Image } from 'expo-image';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { ApiError, getAccessToken } from '@/api/client';
-import { resolveMediaUrl } from '@/api/config';
+import { ApiError } from '@/api/client';
 import { adminApi, announcementApi, assistantApi, scheduleApi } from '@/api/endpoints';
+import { AuthenticatedImage } from '@/components/authenticated-image';
+import { DateTimePickerModal } from '@/components/date-time-picker-modal';
 import {
   formatLeaveTypeLabel,
   type AdminLeaveItem,
@@ -29,6 +28,7 @@ import {
 import { colors, type ScheduleKind } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
 import { formatScheduleDate, formatTime, toDateKey } from '@/domain/labassist';
+import { showAlert } from '@/utils/alert';
 
 type AdminTab =
   | 'Akun'
@@ -88,7 +88,7 @@ function toAdminSettingDraft(settings: AdminSettings): AdminSettingDraft {
 
 export default function AdminScreen() {
   const router = useRouter();
-  const { user, accessToken, bumpDataVersion, logout } = useLabAssist();
+  const { user, bumpDataVersion, logout } = useLabAssist();
   const [tab, setTab] = useState<AdminTab>('Akun');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -205,7 +205,7 @@ export default function AdminScreen() {
       bumpDataVersion();
       await loadAdminData(true);
     } catch (err) {
-      Alert.alert('Gagal memproses akun', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+      showAlert('Gagal memproses akun', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
     } finally {
       setBusyKey(null);
     }
@@ -241,11 +241,11 @@ export default function AdminScreen() {
       status: assistantForm.status,
     };
     if (Object.values(input).some((value) => !value)) {
-      Alert.alert('Data belum lengkap', 'Lengkapi NIM, nama, email, telepon, divisi, dan status.');
+      showAlert('Data belum lengkap', 'Lengkapi NIM, nama, email, telepon, divisi, dan status.');
       return;
     }
     if (!editingAssistant && assistantForm.password.trim().length < 8) {
-      Alert.alert('Password belum valid', 'Password awal minimal 8 karakter.');
+      showAlert('Password belum valid', 'Password awal minimal 8 karakter.');
       return;
     }
 
@@ -265,16 +265,16 @@ export default function AdminScreen() {
       setAssistantForm(EMPTY_ASSISTANT_FORM);
       bumpDataVersion();
       await loadAdminData(true);
-      Alert.alert('Berhasil', editingAssistant ? 'Data asisten diperbarui.' : 'Akun asisten dibuat.');
+      showAlert('Berhasil', editingAssistant ? 'Data asisten diperbarui.' : 'Akun asisten dibuat.');
     } catch (err) {
-      Alert.alert('Gagal menyimpan asisten', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+      showAlert('Gagal menyimpan asisten', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
     } finally {
       setBusyKey(null);
     }
   };
 
   const removeAssistant = (assistant: User) => {
-    Alert.alert(
+    showAlert(
       'Hapus akun asisten?',
       `${assistant.name} tidak dapat masuk lagi. Riwayat dan jadwal lama tetap disimpan.`,
       [
@@ -289,7 +289,7 @@ export default function AdminScreen() {
               bumpDataVersion();
               await loadAdminData(true);
             } catch (err) {
-              Alert.alert('Gagal menghapus asisten', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+              showAlert('Gagal menghapus asisten', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
             } finally {
               setBusyKey(null);
             }
@@ -311,7 +311,7 @@ export default function AdminScreen() {
       bumpDataVersion();
       await loadAdminData(true);
     } catch (err) {
-      Alert.alert('Gagal memproses tukar jadwal', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+      showAlert('Gagal memproses tukar jadwal', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
     } finally {
       setBusyKey(null);
     }
@@ -324,7 +324,7 @@ export default function AdminScreen() {
       bumpDataVersion();
       await loadAdminData(true);
     } catch (err) {
-      Alert.alert('Gagal memproses izin', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+      showAlert('Gagal memproses izin', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
     } finally {
       setBusyKey(null);
     }
@@ -334,7 +334,7 @@ export default function AdminScreen() {
     const title = announcementTitle.trim();
     const content = announcementContent.trim();
     if (title.length < 3 || content.length < 5) {
-      Alert.alert('Data belum lengkap', 'Judul minimal 3 karakter dan isi minimal 5 karakter.');
+      showAlert('Data belum lengkap', 'Judul minimal 3 karakter dan isi minimal 5 karakter.');
       return;
     }
 
@@ -348,9 +348,9 @@ export default function AdminScreen() {
       setShowNewAnnouncement(false);
       setAnnouncements(await announcementApi.list());
       bumpDataVersion();
-      Alert.alert('Berhasil', 'Pengumuman berhasil diterbitkan.');
+      showAlert('Berhasil', 'Pengumuman berhasil diterbitkan.');
     } catch (err) {
-      Alert.alert(
+      showAlert(
         published ? 'Pengumuman sudah diterbitkan' : 'Gagal membuat pengumuman',
         published
           ? `Pengumuman tersimpan, tetapi daftar tidak dapat diperbarui. ${err instanceof ApiError ? err.message : 'Terjadi kesalahan.'}`
@@ -364,7 +364,7 @@ export default function AdminScreen() {
   };
 
   const archiveAnnouncement = (item: ApiAnnouncement) => {
-    Alert.alert('Arsipkan pengumuman?', `${item.title} tidak akan tampil lagi untuk asisten.`, [
+    showAlert('Arsipkan pengumuman?', `${item.title} tidak akan tampil lagi untuk asisten.`, [
       { text: 'Batal', style: 'cancel' },
       {
         text: 'Arsipkan',
@@ -375,7 +375,7 @@ export default function AdminScreen() {
             setAnnouncements((current) => current.filter((announcement) => announcement.id !== item.id));
             bumpDataVersion();
           } catch (err) {
-            Alert.alert(
+            showAlert(
               'Gagal mengarsipkan pengumuman',
               err instanceof ApiError ? err.message : 'Terjadi kesalahan.',
             );
@@ -406,7 +406,7 @@ export default function AdminScreen() {
       return !Number.isInteger(value) || value < ranges[key].min || value > ranges[key].max;
     });
     if (invalidSetting) {
-      Alert.alert(
+      showAlert(
         'Nilai pengaturan tidak valid',
         'Masukkan bilangan bulat sesuai batas yang tercantum pada setiap pengaturan.',
       );
@@ -423,9 +423,9 @@ export default function AdminScreen() {
         reminder_before_minutes: String(parsedValues.reminder_before_minutes),
       });
       bumpDataVersion();
-      Alert.alert('Berhasil', 'Pengaturan absensi berhasil disimpan.');
+      showAlert('Berhasil', 'Pengaturan absensi berhasil disimpan.');
     } catch (err) {
-      Alert.alert(
+      showAlert(
         'Gagal menyimpan pengaturan',
         err instanceof ApiError ? err.message : 'Terjadi kesalahan.',
       );
@@ -482,7 +482,7 @@ export default function AdminScreen() {
 
   const saveSchedule = async () => {
     if (!scheduleDate || !scheduleRoom.trim() || selectedAssistantIds.length === 0) {
-      Alert.alert(
+      showAlert(
         'Data belum lengkap',
         scheduleKind === 'Piket'
           ? 'Pilih tanggal, isi ruang laboratorium, dan pilih minimal 1 asisten.'
@@ -515,7 +515,7 @@ export default function AdminScreen() {
           !scheduleStartTime ||
           !scheduleEndTime
         ) {
-          Alert.alert(
+          showAlert(
             'Data belum lengkap',
             'Lengkapi jam mulai dan selesai, praktikum, kelas, dosen, dan semester.',
           );
@@ -525,7 +525,7 @@ export default function AdminScreen() {
         const startMinutes = scheduleStartTime.getHours() * 60 + scheduleStartTime.getMinutes();
         const endMinutes = scheduleEndTime.getHours() * 60 + scheduleEndTime.getMinutes();
         if (endMinutes <= startMinutes) {
-          Alert.alert('Waktu tidak valid', 'Jam selesai harus setelah jam mulai.');
+          showAlert('Waktu tidak valid', 'Jam selesai harus setelah jam mulai.');
           setSavingSchedule(false);
           return;
         }
@@ -552,9 +552,9 @@ export default function AdminScreen() {
       resetScheduleForm();
       bumpDataVersion();
       await loadAdminData(true);
-      Alert.alert('Berhasil', wasEditing ? 'Jadwal berhasil diperbarui.' : 'Jadwal baru berhasil dibuat.');
+      showAlert('Berhasil', wasEditing ? 'Jadwal berhasil diperbarui.' : 'Jadwal baru berhasil dibuat.');
     } catch (err) {
-      Alert.alert(
+      showAlert(
         editingSchedule ? 'Gagal memperbarui jadwal' : 'Gagal membuat jadwal',
         err instanceof ApiError ? err.message : 'Terjadi kesalahan.',
       );
@@ -564,7 +564,7 @@ export default function AdminScreen() {
   };
 
   const deleteSchedule = (item: ApiSchedule) => {
-    Alert.alert(
+    showAlert(
       'Hapus permanen jadwal?',
       `${item.title} (${formatScheduleDate(item.date)}) beserta absensi, izin, dan tukar jadwal terkait akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.`,
       [
@@ -578,18 +578,15 @@ export default function AdminScreen() {
               if (editingSchedule?.id === item.id) resetScheduleForm();
               bumpDataVersion();
               await loadAdminData(true);
-              Alert.alert('Jadwal dihapus', result.cleanupWarning ?? result.message);
+              showAlert('Jadwal dihapus', result.cleanupWarning ?? result.message);
             } catch (err) {
-              Alert.alert('Gagal menghapus jadwal', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+              showAlert('Gagal menghapus jadwal', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
             }
           },
         },
       ],
     );
   };
-
-  const token = getAccessToken() || accessToken;
-  const authHeaders = token ? { Authorization: `Bearer ${token}` } : undefined;
 
   return (
     <Page refreshing={refreshing} onRefresh={() => void loadAdminData(true)}>
@@ -844,11 +841,8 @@ export default function AdminScreen() {
                     </Text>
                   </Pressable>
                   {showPhoto ? (
-                    <Image
-                      source={{
-                        uri: resolveMediaUrl(item.proofPhotoUrl),
-                        headers: authHeaders,
-                      }}
+                    <AuthenticatedImage
+                      path={item.proofPhotoUrl}
                       style={styles.proofPhoto}
                       contentFit="cover"
                     />
@@ -1161,24 +1155,18 @@ export default function AdminScreen() {
         ) : null}
       </Panel>
 
-      {pickerTarget ? (
-        <DateTimePicker
-          value={pickerValue}
-          mode={pickerTarget === 'date' ? 'date' : 'time'}
-          is24Hour
-          presentation="dialog"
-          accentColor={colors.green}
-          positiveButton={{ label: 'Pilih' }}
-          negativeButton={{ label: 'Batal' }}
-          onDismiss={() => setPickerTarget(null)}
-          onValueChange={(_event, value) => {
-            if (pickerTarget === 'date') setScheduleDate(value);
-            if (pickerTarget === 'startTime') setScheduleStartTime(value);
-            if (pickerTarget === 'endTime') setScheduleEndTime(value);
-            setPickerTarget(null);
-          }}
-        />
-      ) : null}
+      <DateTimePickerModal
+        visible={pickerTarget !== null}
+        value={pickerValue}
+        mode={pickerTarget === 'date' ? 'date' : 'time'}
+        onDismiss={() => setPickerTarget(null)}
+        onChange={(value) => {
+          if (pickerTarget === 'date') setScheduleDate(value);
+          if (pickerTarget === 'startTime') setScheduleStartTime(value);
+          if (pickerTarget === 'endTime') setScheduleEndTime(value);
+          setPickerTarget(null);
+        }}
+      />
     </Page>
   );
 }

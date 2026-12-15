@@ -3,9 +3,9 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Image,
   Linking,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -25,6 +25,7 @@ import {
   validateCheckOut,
   type PicketChecklistItemId,
 } from '@/domain/labassist';
+import { showAlert } from '@/utils/alert';
 
 export default function AttendanceScreen() {
   const router = useRouter();
@@ -48,6 +49,7 @@ export default function AttendanceScreen() {
     !evidenceMode && !schedule && Boolean(scheduleId),
   );
 
+  const isWeb = Platform.OS === 'web';
   const cameraRef = useRef<CameraView>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [photoUri, setPhotoUri] = useState('');
@@ -102,6 +104,38 @@ export default function AttendanceScreen() {
 
   const isCheckOut = !evidenceMode && schedule?.sessionStatus === 'in_progress';
   const isTeaching = schedule?.kind === 'teaching';
+
+  const processWebFile = async (file: File) => {
+    setCapturing(true);
+    setError('');
+    const tempUrl = URL.createObjectURL(file);
+    try {
+      const compressedUri = await compressPhotoUnderLimit(tempUrl);
+      setPhotoUri(compressedUri);
+    } catch (captureError) {
+      const message =
+        captureError instanceof Error ? captureError.message : 'Foto gagal diproses. Coba lagi.';
+      setError(message);
+    } finally {
+      URL.revokeObjectURL(tempUrl);
+      setCapturing(false);
+    }
+  };
+
+  const openWebCamera = () => {
+    if (typeof document === 'undefined') return;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.setAttribute('capture', evidenceMode ? 'environment' : 'user');
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (file) {
+        void processWebFile(file);
+      }
+    };
+    input.click();
+  };
 
   const capturePhoto = async () => {
     setCapturing(true);
@@ -159,7 +193,7 @@ export default function AttendanceScreen() {
         bumpDataVersion();
         const statusInfo =
           result.arrivalStatus === 'late' ? 'Status kedatangan: Terlambat' : 'Status kedatangan: Tepat waktu';
-        Alert.alert('Absen masuk berhasil', statusInfo, [
+        showAlert('Absen masuk berhasil', statusInfo, [
           { text: 'Selesai', onPress: () => router.back() },
         ]);
       } else if (isTeaching) {
@@ -170,7 +204,7 @@ export default function AttendanceScreen() {
           labNotes,
         });
         bumpDataVersion();
-        Alert.alert('Absen keluar berhasil', 'Berita Acara Praktikum dan foto telah tersimpan.', [
+        showAlert('Absen keluar berhasil', 'Berita Acara Praktikum dan foto telah tersimpan.', [
           { text: 'Selesai', onPress: () => router.back() },
         ]);
       } else {
@@ -181,7 +215,7 @@ export default function AttendanceScreen() {
           suggestions,
         });
         bumpDataVersion();
-        Alert.alert('Absen keluar berhasil', 'Log kegiatan piket dan foto telah tersimpan.', [
+        showAlert('Absen keluar berhasil', 'Log kegiatan piket dan foto telah tersimpan.', [
           { text: 'Selesai', onPress: () => router.back() },
         ]);
       }
@@ -195,7 +229,7 @@ export default function AttendanceScreen() {
   const requestCamera = async () => {
     const result = await requestPermission();
     if (!result.granted && !result.canAskAgain) {
-      Alert.alert(
+      showAlert(
         'Izin kamera diperlukan',
         'Aktifkan izin kamera LabAssist melalui pengaturan perangkat.',
         [
@@ -242,6 +276,14 @@ export default function AttendanceScreen() {
         <View style={styles.cameraFrame}>
           {photoUri ? (
             <Image source={{ uri: photoUri }} style={styles.preview} resizeMode="cover" />
+          ) : isWeb ? (
+            <View style={styles.cameraPlaceholder}>
+              <Text style={styles.cameraIcon}>◉</Text>
+              <Text style={styles.placeholderTitle}>Ambil foto langsung</Text>
+              <Text style={styles.placeholderText}>
+                Ketuk tombol di bawah untuk membuka kamera perangkat.
+              </Text>
+            </View>
           ) : permission?.granted ? (
             <CameraView
               ref={cameraRef}
@@ -295,6 +337,12 @@ export default function AttendanceScreen() {
               onPress={() => void submit()}
             />
           </View>
+        ) : isWeb ? (
+          <AppButton
+            title={capturing ? 'Memproses foto...' : 'Buka kamera & ambil foto'}
+            disabled={capturing}
+            onPress={openWebCamera}
+          />
         ) : permission?.granted ? (
           <AppButton
             title={capturing ? 'Memproses foto...' : 'Ambil foto'}

@@ -1,6 +1,6 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
 import { dashboardApi } from '@/api/endpoints';
@@ -20,8 +20,10 @@ import {
   StatusPill,
 } from '@/components/labassist-ui';
 import { colors } from '@/constants/labassist';
+import { PwaInstallBanner } from '@/components/pwa-install-banner';
 import { useLabAssist } from '@/context/labassist-context';
 import { sortSchedulesByCompletion } from '@/domain/labassist';
+import { showAlert } from '@/utils/alert';
 
 export default function DashboardScreen() {
   const router = useRouter();
@@ -83,7 +85,7 @@ export default function DashboardScreen() {
       <BrandHeader
         onNotifications={() => {
           const nextSchedule = todaySchedules.find((item) => item.status === 'scheduled');
-          Alert.alert(
+          showAlert(
             'Pengingat Hari Ini',
             nextSchedule
               ? `${nextSchedule.title} pukul ${nextSchedule.startTime}–${nextSchedule.endTime} di ${nextSchedule.location}.`
@@ -97,6 +99,8 @@ export default function DashboardScreen() {
         <Text style={styles.greeting}>Halo, {firstName} </Text>
         <Text style={styles.subtitle}>Berikut ringkasan aktivitas laboratoriummu.</Text>
       </View>
+
+      <PwaInstallBanner />
 
       {error ? (
         <Panel style={styles.errorPanel}>

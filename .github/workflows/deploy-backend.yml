@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: deploy-backend
+  group: deploy-labinfor-win11
   cancel-in-progress: false
 
 jobs:
@@ -33,10 +33,18 @@ jobs:
           }
           Copy-Item -Path $envFile -Destination "backend\.env" -Force
 
-      - name: Build and start Docker Compose stack
+      - name: Build and verify backend image
         working-directory: backend
         run: |
-          docker compose -p labassist up -d --build --remove-orphans
+          docker compose -p labassist build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          docker compose -p labassist run --rm -T --no-deps --entrypoint sh backend -c "node --check src/server.js && node --check src/app.js && node --check src/routes.js"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Start backend container
+        working-directory: backend
+        run: |
+          docker compose -p labassist up -d --remove-orphans
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           docker image prune -f
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

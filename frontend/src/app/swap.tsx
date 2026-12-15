@@ -1,6 +1,6 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
 import { assistantApi, scheduleApi, swapApi } from '@/api/endpoints';
@@ -22,6 +22,7 @@ import {
 import { colors } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
 import { formatScheduleDate } from '@/domain/labassist';
+import { showAlert } from '@/utils/alert';
 
 export default function SwapScreen() {
   const router = useRouter();
@@ -127,7 +128,7 @@ export default function SwapScreen() {
       setReason('');
       bumpDataVersion();
       await loadData(true);
-      Alert.alert(
+      showAlert(
         'Pengajuan terkirim',
         'Permintaan tukar jadwal telah dikirim ke asisten pengganti.',
       );
@@ -144,14 +145,14 @@ export default function SwapScreen() {
       await swapApi.substituteDecision(swapId, approve);
       bumpDataVersion();
       await loadData(true);
-      Alert.alert(
+      showAlert(
         approve ? 'Permintaan disetujui' : 'Permintaan ditolak',
         approve
           ? 'Permintaan diteruskan ke Koordinator Lab untuk persetujuan akhir.'
           : 'Permintaan tukar jadwal telah ditolak.',
       );
     } catch (err) {
-      Alert.alert('Gagal memproses', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+      showAlert('Gagal memproses', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
     } finally {
       setDecidingId(null);
     }

@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { Alert, StyleSheet, Text } from "react-native";
+import { StyleSheet, Text } from "react-native";
 
 import { ApiError } from "@/api/client";
 import { authApi } from "@/api/endpoints";
@@ -12,6 +12,7 @@ import {
   TextField,
 } from "@/components/labassist-ui";
 import { colors } from "@/constants/labassist";
+import { showAlert } from "@/utils/alert";
 
 export default function RegisterScreen() {
   const router = useRouter();
@@ -50,7 +51,7 @@ export default function RegisterScreen() {
         division: division.trim(),
         password,
       });
-      Alert.alert(
+      showAlert(
         "Pendaftaran diterima",
         result.message ||
           "Akun terdaftar dan menunggu persetujuan koordinator.",

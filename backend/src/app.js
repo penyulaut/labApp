@@ -8,17 +8,21 @@ import { apiRouter } from './routes.js';
 import { errorHandler } from './errors.js';
 
 const app = express();
-const allowedOrigins = (process.env.API_ORIGINS || '').split(',').map((item) => item.trim()).filter(Boolean);
+const allowedOrigins = (process.env.API_ORIGINS || '')
+  .split(',')
+  .map((item) => item.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
 
 app.disable('x-powered-by');
 const trustProxy = process.env.TRUST_PROXY;
 if (trustProxy) {
   app.set('trust proxy', /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy === 'true' ? true : trustProxy);
 }
-app.use(helmet({ crossOriginResourcePolicy: { policy: 'same-site' } }));
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors({
   origin(origin, callback) {
-    if (!origin || allowedOrigins.includes(origin) || (process.env.NODE_ENV !== 'production' && allowedOrigins.length === 0)) {
+    const normalizedOrigin = origin ? origin.replace(/\/+$/, '') : '';
+    if (!origin || allowedOrigins.includes(normalizedOrigin) || (process.env.NODE_ENV !== 'production' && allowedOrigins.length === 0)) {
       return callback(null, true);
     }
     return callback(new Error('Origin tidak diizinkan.'));

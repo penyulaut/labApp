@@ -1,4 +1,3 @@
-import { Image } from 'expo-image';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
@@ -11,9 +10,9 @@ import {
   View,
 } from 'react-native';
 
-import { ApiError, getAccessToken } from '@/api/client';
-import { resolveMediaUrl } from '@/api/config';
+import { ApiError } from '@/api/client';
 import { attendanceApi } from '@/api/endpoints';
+import { AuthenticatedImage } from '@/components/authenticated-image';
 import {
   formatIsoDate,
   formatTimestampTime,
@@ -48,7 +47,7 @@ const MONTH_OPTIONS = [
 ];
 
 export default function HistoryScreen() {
-  const { user, accessToken } = useLabAssist();
+  const { user } = useLabAssist();
   const currentYear = new Date().getFullYear();
   const yearOptions = [
     'Semua',
@@ -103,9 +102,6 @@ export default function HistoryScreen() {
       void loadHistory(false);
     }, [loadHistory, user]),
   );
-
-  const token = getAccessToken() || accessToken;
-  const authHeaders = token ? { Authorization: `Bearer ${token}` } : undefined;
 
   return (
     <>
@@ -228,8 +224,8 @@ export default function HistoryScreen() {
                   ) : null}
 
                   <Text style={styles.photoLabel}>Foto Absen Masuk</Text>
-                  <Image
-                    source={{ uri: resolveMediaUrl(selectedRecord.checkInPhotoUrl), headers: authHeaders }}
+                  <AuthenticatedImage
+                    path={selectedRecord.checkInPhotoUrl}
                     style={styles.photo}
                     contentFit="cover"
                   />
@@ -237,11 +233,8 @@ export default function HistoryScreen() {
                   {selectedRecord.checkOutPhotoUrl ? (
                     <>
                       <Text style={styles.photoLabel}>Foto Absen Keluar</Text>
-                      <Image
-                        source={{
-                          uri: resolveMediaUrl(selectedRecord.checkOutPhotoUrl),
-                          headers: authHeaders,
-                        }}
+                      <AuthenticatedImage
+                        path={selectedRecord.checkOutPhotoUrl}
                         style={styles.photo}
                         contentFit="cover"
                       />

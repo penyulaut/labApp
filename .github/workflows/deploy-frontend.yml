@@ -1,0 +1,63 @@
+name: Deploy Frontend PWA
+
+on:
+  push:
+    branches:
+      - Deploy
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/deploy-frontend.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-labinfor-win11
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, windows]
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare frontend environment file
+        run: |
+          $envFile = if ($env:LABASSIST_FRONTEND_ENV_FILE) { $env:LABASSIST_FRONTEND_ENV_FILE } else { "C:\Project\labApp\frontend\.env" }
+          if (Test-Path -Path $envFile -PathType Leaf) {
+            Copy-Item -Path $envFile -Destination "frontend\.env" -Force
+          } else {
+            Set-Content -Path "frontend\.env" -Value "EXPO_PUBLIC_API_URL=https://api-app.devlabfortirta.my.id/api" -Encoding UTF8
+          }
+
+      - name: Build and start PWA Docker Compose stack
+        working-directory: frontend
+        run: |
+          docker compose -p labassist-web up -d --build --remove-orphans
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          docker image prune -f
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify frontend PWA health and manifest
+        run: |
+          $healthy = $false
+          for ($i = 1; $i -le 15; $i++) {
+            try {
+              $healthRes = Invoke-WebRequest -Uri "http://127.0.0.1:2046/healthz" -TimeoutSec 3 -UseBasicParsing
+              $manifestRes = Invoke-WebRequest -Uri "http://127.0.0.1:2046/manifest.json" -TimeoutSec 3 -UseBasicParsing
+              if ($healthRes.StatusCode -eq 200 -and $manifestRes.StatusCode -eq 200) {
+                $healthy = $true
+                break
+              }
+            } catch {
+            }
+            Start-Sleep -Seconds 2
+          }
+          if (-not $healthy) {
+            docker logs --tail 50 labassist-frontend
+            throw "Frontend PWA health check gagal di http://127.0.0.1:2046/healthz"
+          }
+          Write-Host "Frontend PWA sehat dan berjalan di port 2046."

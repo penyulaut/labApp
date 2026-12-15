@@ -1,0 +1,19 @@
+name: labassist-web
+
+services:
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        EXPO_PUBLIC_API_URL: ${EXPO_PUBLIC_API_URL:-https://api-app.devlabfortirta.my.id/api}
+    container_name: labassist-frontend
+    restart: unless-stopped
+    ports:
+      - "2046:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

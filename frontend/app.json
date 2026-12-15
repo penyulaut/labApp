@@ -26,8 +26,8 @@
       "package": "com.penyulaut.labassist"
     },
     "web": {
-      "output": "server",
-      "favicon": "./assets/images/favicon.png"
+      "output": "single",
+      "favicon": "./assets/images/logolab/logoaslabterang.png"
     },
     "plugins": [
       "expo-router",

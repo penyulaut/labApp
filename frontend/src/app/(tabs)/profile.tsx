@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 
 import { ApiError } from "@/api/client";
 import { authApi } from "@/api/endpoints";
@@ -15,6 +15,7 @@ import {
 } from "@/components/labassist-ui";
 import { colors } from "@/constants/labassist";
 import { useLabAssist } from "@/context/labassist-context";
+import { showAlert } from "@/utils/alert";
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -33,15 +34,15 @@ export default function ProfileScreen() {
 
   const updatePassword = async () => {
     if (!currentPassword) {
-      Alert.alert("Password saat ini kosong", "Masukkan password saat ini.");
+      showAlert("Password saat ini kosong", "Masukkan password saat ini.");
       return;
     }
     if (newPassword.length < 8) {
-      Alert.alert("Password belum valid", "Password baru minimal 8 karakter.");
+      showAlert("Password belum valid", "Password baru minimal 8 karakter.");
       return;
     }
     if (newPassword !== confirmPassword) {
-      Alert.alert(
+      showAlert(
         "Konfirmasi tidak cocok",
         "Pastikan password baru dan konfirmasi sama.",
       );
@@ -56,12 +57,12 @@ export default function ProfileScreen() {
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      Alert.alert(
+      showAlert(
         "Berhasil",
         result.message || "Password berhasil diperbarui.",
       );
     } catch (err) {
-      Alert.alert(
+      showAlert(
         "Gagal mengubah password",
         err instanceof ApiError ? err.message : "Terjadi kesalahan.",
       );
@@ -71,7 +72,7 @@ export default function ProfileScreen() {
   };
 
   const handleLogout = () => {
-    Alert.alert("Keluar dari akun?", "Sesi akun ini akan diakhiri.", [
+    showAlert("Keluar dari akun?", "Sesi akun ini akan diakhiri.", [
       { text: "Batal", style: "cancel" },
       {
         text: "Keluar",
