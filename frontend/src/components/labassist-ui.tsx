@@ -14,6 +14,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { colors } from "@/constants/labassist";
+import { Image } from "react-native";
 
 export function Page({
   children,
@@ -54,7 +55,11 @@ export function BrandHeader({
   return (
     <View style={styles.brandHeader}>
       <View style={styles.brandMark}>
-        <Text style={styles.brandGlyph}>⚗</Text>
+        <Image
+          source={require("../../assets/images/logolab/logoaslabterang.png")}
+          style={styles.brandImage}
+          resizeMode="contain"
+        />
       </View>
       <View style={styles.brandCopy}>
         <Text style={styles.brandName}>Laboratorium Informatika</Text>
@@ -335,6 +340,10 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: "800",
     letterSpacing: -0.5,
+  },
+  brandImage: {
+    width: 40,
+    height: 40,
   },
   brandSub: {
     color: colors.softMuted,

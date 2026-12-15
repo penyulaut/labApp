@@ -61,6 +61,13 @@ export type ApiAnnouncement = {
 export type DashboardResponse = {
   today: string;
   schedules: ApiSchedule[];
+  picketRoster?: {
+    id: string;
+    location: string;
+    startTime: string;
+    endTime: string;
+    people: string;
+  }[];
   stats: DashboardStats;
   announcements: ApiAnnouncement[];
 };

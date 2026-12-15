@@ -5,6 +5,7 @@ import {
   filterActivities,
   formatTime,
   getScheduleWeekday,
+  sortSchedulesByCompletion,
   toDateKey,
   validateCheckOut,
 } from './labassist';
@@ -33,6 +34,20 @@ describe('LabAssist demo behavior', () => {
     expect(toDateKey(selectedDate)).toBe('2025-02-24');
     expect(getScheduleWeekday(toDateKey(selectedDate))).toBe('Senin');
     expect(formatTime(new Date(2025, 1, 24, 7, 30))).toBe('07:30');
+  });
+
+  it('sorts unfinished schedules first and completed schedules last by date and time', () => {
+    const schedules = [
+      { id: 'done-later', date: '2025-03-02', startTime: '10:00', status: 'scheduled', sessionStatus: 'completed' },
+      { id: 'upcoming-later', date: '2025-03-02', startTime: '10:00', status: 'scheduled', sessionStatus: null },
+      { id: 'upcoming-first', date: '2025-03-01', startTime: '08:00', status: 'scheduled', sessionStatus: null },
+    ];
+
+    expect(sortSchedulesByCompletion(schedules).map(({ id }) => id)).toEqual([
+      'upcoming-first',
+      'upcoming-later',
+      'done-later',
+    ]);
   });
 
   it('requires a meaningful activity log before piket checkout', () => {

@@ -21,6 +21,7 @@ import {
 } from '@/components/labassist-ui';
 import { colors } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
+import { sortSchedulesByCompletion } from '@/domain/labassist';
 
 export default function DashboardScreen() {
   const router = useRouter();
@@ -62,7 +63,19 @@ export default function DashboardScreen() {
     lateCount: 0,
     attendancePercent: 0,
   };
-  const todaySchedules = dashboard?.schedules ?? [];
+  const todaySchedules = sortSchedulesByCompletion(dashboard?.schedules ?? []);
+  const picketRoster =
+    dashboard?.picketRoster?.length
+      ? dashboard.picketRoster
+      : todaySchedules
+          .filter((item) => item.kind === 'picket')
+          .map((item) => ({
+            id: item.id,
+            location: item.location,
+            startTime: item.startTime,
+            endTime: item.endTime,
+            people: item.people,
+          }));
   const latestAnnouncement = dashboard?.announcements?.[0] ?? null;
 
   return (
@@ -81,7 +94,7 @@ export default function DashboardScreen() {
 
       <View style={styles.welcome}>
         <Text style={styles.eyebrow}>RINGKASAN HARIAN</Text>
-        <Text style={styles.greeting}>Halo, {firstName} ✦</Text>
+        <Text style={styles.greeting}>Halo, {firstName} </Text>
         <Text style={styles.subtitle}>Berikut ringkasan aktivitas laboratoriummu.</Text>
       </View>
 
@@ -98,6 +111,30 @@ export default function DashboardScreen() {
         <StatCard label="Keterlambatan" value={String(stats.lateCount)} unit="kali" tone="amber" foot="bulan ini" />
         <StatCard label="Kehadiran" value={String(stats.attendancePercent)} unit="%" tone="blue" foot="bulan ini" />
       </View>
+
+      <Panel style={styles.rosterPanel}>
+        <SectionTitle
+          title="Petugas Piket Hari Ini"
+          subtitle="Jadwal piket laboratorium"
+        />
+        {loading && !dashboard ? (
+          <ActivityIndicator color={colors.green} style={styles.loader} />
+        ) : picketRoster.length ? (
+          picketRoster.map((item) => (
+            <View key={item.id} style={styles.rosterItem}>
+              <View style={styles.rosterHeader}>
+                <Text style={styles.rosterTime}>{item.startTime}–{item.endTime}</Text>
+                <Text style={styles.rosterLocation}>{item.location}</Text>
+              </View>
+              <Text style={styles.rosterPeople}>
+                {item.people || 'Nama petugas belum tersedia.'}
+              </Text>
+            </View>
+          ))
+        ) : (
+          <Text style={styles.emptyText}>Tidak ada jadwal piket hari ini.</Text>
+        )}
+      </Panel>
 
       <Panel style={styles.schedulePanel}>
         <SectionTitle
@@ -263,6 +300,12 @@ const styles = StyleSheet.create({
   statUnit: { color: colors.muted, fontSize: 11, fontWeight: '500' },
   statFoot: { color: colors.softMuted, fontSize: 10 },
   schedulePanel: { gap: 14 },
+  rosterPanel: { gap: 12 },
+  rosterItem: { gap: 5, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.line },
+  rosterHeader: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 6 },
+  rosterTime: { color: colors.greenDark, fontSize: 11, fontWeight: '700' },
+  rosterLocation: { color: colors.muted, fontSize: 11 },
+  rosterPeople: { color: colors.ink, fontSize: 12, lineHeight: 18 },
   link: { color: colors.greenDark, fontSize: 11, fontWeight: '700' },
   scheduleList: { gap: 12 },
   scheduleItem: { flexDirection: 'row', gap: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#F0F2F5' },

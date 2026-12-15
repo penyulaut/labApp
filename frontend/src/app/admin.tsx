@@ -6,14 +6,17 @@ import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'rea
 
 import { ApiError, getAccessToken } from '@/api/client';
 import { resolveMediaUrl } from '@/api/config';
-import { adminApi, assistantApi, scheduleApi } from '@/api/endpoints';
+import { adminApi, announcementApi, assistantApi, scheduleApi } from '@/api/endpoints';
 import {
   formatLeaveTypeLabel,
   type AdminLeaveItem,
+  type AdminSettings,
+  type ApiAnnouncement,
   type ApiSchedule,
   type AssistantOption,
   type SwapRequestItem,
   type User,
+  formatIsoDate,
 } from '@/api/types';
 import {
   AppButton,
@@ -27,8 +30,21 @@ import { colors, type ScheduleKind } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
 import { formatScheduleDate, formatTime, toDateKey } from '@/domain/labassist';
 
-type AdminTab = 'Akun' | 'Asisten' | 'Tukar jadwal' | 'Izin' | 'Jadwal';
+type AdminTab =
+  | 'Akun'
+  | 'Asisten'
+  | 'Tukar jadwal'
+  | 'Izin'
+  | 'Jadwal'
+  | 'Pengumuman'
+  | 'Pengaturan';
 type PickerTarget = 'date' | 'startTime' | 'endTime';
+type AdminSettingKey =
+  | 'picket_tolerance_minutes'
+  | 'teaching_tolerance_minutes'
+  | 'early_checkin_window_minutes'
+  | 'reminder_before_minutes';
+type AdminSettingDraft = Record<AdminSettingKey, string>;
 type AssistantForm = {
   nim: string;
   name: string;
@@ -49,6 +65,27 @@ const EMPTY_ASSISTANT_FORM: AssistantForm = {
   password: '',
 };
 
+const DEFAULT_ADMIN_SETTINGS: AdminSettingDraft = {
+  picket_tolerance_minutes: '15',
+  teaching_tolerance_minutes: '15',
+  early_checkin_window_minutes: '15',
+  reminder_before_minutes: '30',
+};
+
+function toAdminSettingDraft(settings: AdminSettings): AdminSettingDraft {
+  return {
+    picket_tolerance_minutes:
+      settings.picket_tolerance_minutes?.value ?? DEFAULT_ADMIN_SETTINGS.picket_tolerance_minutes,
+    teaching_tolerance_minutes:
+      settings.teaching_tolerance_minutes?.value ?? DEFAULT_ADMIN_SETTINGS.teaching_tolerance_minutes,
+    early_checkin_window_minutes:
+      settings.early_checkin_window_minutes?.value ??
+      DEFAULT_ADMIN_SETTINGS.early_checkin_window_minutes,
+    reminder_before_minutes:
+      settings.reminder_before_minutes?.value ?? DEFAULT_ADMIN_SETTINGS.reminder_before_minutes,
+  };
+}
+
 export default function AdminScreen() {
   const router = useRouter();
   const { user, accessToken, bumpDataVersion, logout } = useLabAssist();
@@ -66,8 +103,15 @@ export default function AdminScreen() {
   const [leaves, setLeaves] = useState<AdminLeaveItem[]>([]);
   const [schedules, setSchedules] = useState<ApiSchedule[]>([]);
   const [assistants, setAssistants] = useState<AssistantOption[]>([]);
+  const [announcements, setAnnouncements] = useState<ApiAnnouncement[]>([]);
+  const [settingValues, setSettingValues] = useState<AdminSettingDraft>(DEFAULT_ADMIN_SETTINGS);
   const [expandedLeavePhotoId, setExpandedLeavePhotoId] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  const [showNewAnnouncement, setShowNewAnnouncement] = useState(false);
+  const [announcementTitle, setAnnouncementTitle] = useState('');
+  const [announcementContent, setAnnouncementContent] = useState('');
+  const [savingSettings, setSavingSettings] = useState(false);
 
   const [showNewSchedule, setShowNewSchedule] = useState(false);
   const [scheduleKind, setScheduleKind] = useState<ScheduleKind>('Piket');
@@ -91,7 +135,16 @@ export default function AdminScreen() {
     }
     setError('');
     try {
-      const [usersPending, assistantUsers, swapList, leaveList, scheduleList, assistantList] =
+      const [
+        usersPending,
+        assistantUsers,
+        swapList,
+        leaveList,
+        scheduleList,
+        assistantList,
+        announcementList,
+        settings,
+      ] =
         await Promise.all([
           adminApi.listUsers('pending'),
           adminApi.listUsers(),
@@ -99,6 +152,8 @@ export default function AdminScreen() {
           adminApi.listLeaves(),
           scheduleApi.list(),
           assistantApi.list(),
+          announcementApi.list(),
+          adminApi.getSettings(),
         ]);
       setPendingUsers(usersPending);
       setManagedAssistants(assistantUsers);
@@ -106,6 +161,8 @@ export default function AdminScreen() {
       setLeaves(leaveList);
       setSchedules(scheduleList);
       setAssistants(assistantList);
+      setAnnouncements(announcementList);
+      setSettingValues(toAdminSettingDraft(settings));
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Gagal memuat data admin.');
     } finally {
@@ -272,6 +329,110 @@ export default function AdminScreen() {
     }
   };
 
+  const createAnnouncement = async () => {
+    const title = announcementTitle.trim();
+    const content = announcementContent.trim();
+    if (title.length < 3 || content.length < 5) {
+      Alert.alert('Data belum lengkap', 'Judul minimal 3 karakter dan isi minimal 5 karakter.');
+      return;
+    }
+
+    setBusyKey('announcement-create');
+    let published = false;
+    try {
+      await announcementApi.create({ title, content });
+      published = true;
+      setAnnouncementTitle('');
+      setAnnouncementContent('');
+      setShowNewAnnouncement(false);
+      setAnnouncements(await announcementApi.list());
+      bumpDataVersion();
+      Alert.alert('Berhasil', 'Pengumuman berhasil diterbitkan.');
+    } catch (err) {
+      Alert.alert(
+        published ? 'Pengumuman sudah diterbitkan' : 'Gagal membuat pengumuman',
+        published
+          ? `Pengumuman tersimpan, tetapi daftar tidak dapat diperbarui. ${err instanceof ApiError ? err.message : 'Terjadi kesalahan.'}`
+          : err instanceof ApiError
+            ? err.message
+            : 'Terjadi kesalahan.',
+      );
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const archiveAnnouncement = (item: ApiAnnouncement) => {
+    Alert.alert('Arsipkan pengumuman?', `${item.title} tidak akan tampil lagi untuk asisten.`, [
+      { text: 'Batal', style: 'cancel' },
+      {
+        text: 'Arsipkan',
+        onPress: async () => {
+          setBusyKey(`announcement-${item.id}`);
+          try {
+            await announcementApi.remove(item.id);
+            setAnnouncements((current) => current.filter((announcement) => announcement.id !== item.id));
+            bumpDataVersion();
+          } catch (err) {
+            Alert.alert(
+              'Gagal mengarsipkan pengumuman',
+              err instanceof ApiError ? err.message : 'Terjadi kesalahan.',
+            );
+          } finally {
+            setBusyKey(null);
+          }
+        },
+      },
+    ]);
+  };
+
+  const saveSettings = async () => {
+    const ranges: Record<AdminSettingKey, { min: number; max: number }> = {
+      picket_tolerance_minutes: { min: 0, max: 180 },
+      teaching_tolerance_minutes: { min: 0, max: 180 },
+      early_checkin_window_minutes: { min: 0, max: 180 },
+      reminder_before_minutes: { min: 0, max: 1440 },
+    };
+    const parsedValues: Record<AdminSettingKey, number> = {
+      picket_tolerance_minutes: Number(settingValues.picket_tolerance_minutes),
+      teaching_tolerance_minutes: Number(settingValues.teaching_tolerance_minutes),
+      early_checkin_window_minutes: Number(settingValues.early_checkin_window_minutes),
+      reminder_before_minutes: Number(settingValues.reminder_before_minutes),
+    };
+
+    const invalidSetting = (Object.keys(ranges) as AdminSettingKey[]).find((key) => {
+      const value = parsedValues[key];
+      return !Number.isInteger(value) || value < ranges[key].min || value > ranges[key].max;
+    });
+    if (invalidSetting) {
+      Alert.alert(
+        'Nilai pengaturan tidak valid',
+        'Masukkan bilangan bulat sesuai batas yang tercantum pada setiap pengaturan.',
+      );
+      return;
+    }
+
+    setSavingSettings(true);
+    try {
+      await adminApi.updateSettings(parsedValues);
+      setSettingValues({
+        picket_tolerance_minutes: String(parsedValues.picket_tolerance_minutes),
+        teaching_tolerance_minutes: String(parsedValues.teaching_tolerance_minutes),
+        early_checkin_window_minutes: String(parsedValues.early_checkin_window_minutes),
+        reminder_before_minutes: String(parsedValues.reminder_before_minutes),
+      });
+      bumpDataVersion();
+      Alert.alert('Berhasil', 'Pengaturan absensi berhasil disimpan.');
+    } catch (err) {
+      Alert.alert(
+        'Gagal menyimpan pengaturan',
+        err instanceof ApiError ? err.message : 'Terjadi kesalahan.',
+      );
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
   const toggleAssistant = (id: number) => {
     setSelectedAssistantIds((current) =>
       current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
@@ -382,7 +543,7 @@ export default function AdminScreen() {
       <ScreenHeading
         eyebrow="AKSES KOORDINATOR"
         title="Administrasi Lab"
-        subtitle="Kelola akun asisten, permintaan, dan jadwal laboratorium."
+        subtitle="Kelola akun, jadwal, pengumuman, dan pengaturan laboratorium."
         action={<AppButton compact variant="outline" title="Keluar" onPress={() => void handleLogout()} />}
       />
 
@@ -404,7 +565,9 @@ export default function AdminScreen() {
       </View>
 
       <View style={styles.tabs}>
-        {(['Akun', 'Asisten', 'Tukar jadwal', 'Izin', 'Jadwal'] as AdminTab[]).map((item) => (
+        {(
+          ['Akun', 'Asisten', 'Tukar jadwal', 'Izin', 'Jadwal', 'Pengumuman', 'Pengaturan'] as AdminTab[]
+        ).map((item) => (
           <Pressable
             key={item}
             onPress={() => setTab(item)}
@@ -424,7 +587,11 @@ export default function AdminScreen() {
               ? 'Permintaan tukar jadwal'
               : tab === 'Izin'
                 ? 'Permintaan izin / sakit'
-                : 'Jadwal laboratorium'}
+                : tab === 'Jadwal'
+                  ? 'Jadwal laboratorium'
+                  : tab === 'Pengumuman'
+                    ? 'Pengumuman laboratorium'
+                    : 'Pengaturan absensi'}
         </Text>
 
         {loading && !schedules.length && !pendingUsers.length && !managedAssistants.length && !swaps.length && !leaves.length ? (
@@ -654,6 +821,110 @@ export default function AdminScreen() {
           ) : (
             <Empty text="Tidak ada pengajuan izin yang menunggu." />
           )
+        ) : null}
+
+        {tab === 'Pengumuman' ? (
+          <>
+            <AppButton
+              title={showNewAnnouncement ? 'Tutup form' : 'Buat pengumuman'}
+              variant="outline"
+              onPress={() => setShowNewAnnouncement((visible) => !visible)}
+            />
+            {showNewAnnouncement ? (
+              <View style={styles.newScheduleForm}>
+                <TextField
+                  label="Judul pengumuman"
+                  value={announcementTitle}
+                  onChangeText={setAnnouncementTitle}
+                  placeholder="Contoh: Jadwal pemeliharaan laboratorium"
+                  maxLength={180}
+                />
+                <TextField
+                  label="Isi pengumuman"
+                  value={announcementContent}
+                  onChangeText={setAnnouncementContent}
+                  multiline
+                  placeholder="Tulis informasi lengkap untuk asisten..."
+                  maxLength={10000}
+                />
+                <AppButton
+                  title={busyKey === 'announcement-create' ? 'Menerbitkan...' : 'Terbitkan'}
+                  disabled={busyKey === 'announcement-create'}
+                  onPress={() => void createAnnouncement()}
+                />
+              </View>
+            ) : null}
+            {announcements.length ? (
+              announcements.map((item) => (
+                <View key={item.id} style={styles.scheduleRow}>
+                  <View style={styles.scheduleHeader}>
+                    <Text style={styles.requestTitle}>{item.title}</Text>
+                    <Pressable
+                      disabled={busyKey === `announcement-${item.id}`}
+                      onPress={() => archiveAnnouncement(item)}>
+                      <Text style={styles.archiveLink}>
+                        {busyKey === `announcement-${item.id}` ? 'Mengarsipkan...' : 'Arsipkan'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                  <Text style={styles.requestDetail}>{item.content}</Text>
+                  <Text style={styles.fixedHoursNote}>
+                    {formatIsoDate(item.createdAt)} · {item.author}
+                  </Text>
+                </View>
+              ))
+            ) : (
+              <Empty text="Belum ada pengumuman aktif." />
+            )}
+          </>
+        ) : null}
+
+        {tab === 'Pengaturan' ? (
+          <View style={styles.newScheduleForm}>
+            <Text style={styles.settingsDescription}>
+              Atur batas waktu check-in dan toleransi keterlambatan. Nilai dihitung dalam menit.
+            </Text>
+            <TextField
+              label="Check-in dibuka sebelum jadwal (0–180 menit)"
+              value={settingValues.early_checkin_window_minutes}
+              onChangeText={(value) =>
+                setSettingValues((current) => ({ ...current, early_checkin_window_minutes: value }))
+              }
+              keyboardType="number-pad"
+            />
+            <TextField
+              label="Toleransi terlambat piket (0–180 menit)"
+              value={settingValues.picket_tolerance_minutes}
+              onChangeText={(value) =>
+                setSettingValues((current) => ({ ...current, picket_tolerance_minutes: value }))
+              }
+              keyboardType="number-pad"
+            />
+            <TextField
+              label="Toleransi terlambat mengajar (0–180 menit)"
+              value={settingValues.teaching_tolerance_minutes}
+              onChangeText={(value) =>
+                setSettingValues((current) => ({ ...current, teaching_tolerance_minutes: value }))
+              }
+              keyboardType="number-pad"
+            />
+            <TextField
+              label="Pengingat sebelum jadwal (0–1440 menit)"
+              value={settingValues.reminder_before_minutes}
+              onChangeText={(value) =>
+                setSettingValues((current) => ({ ...current, reminder_before_minutes: value }))
+              }
+              keyboardType="number-pad"
+            />
+            <Text style={styles.fixedHoursNote}>
+              Nilai pengingat tersimpan sebagai konfigurasi; notifikasi otomatis belum diaktifkan.
+            </Text>
+            <AppButton
+              title={savingSettings ? 'Menyimpan...' : 'Simpan pengaturan'}
+              disabled={savingSettings}
+              onPress={() => void saveSettings()}
+            />
+          </View>
         ) : null}
 
         {tab === 'Jadwal' ? (
@@ -927,6 +1198,7 @@ const styles = StyleSheet.create({
   tabText: { color: colors.muted, fontSize: 11, fontWeight: '600' },
   tabTextSelected: { color: colors.greenDark },
   panel: { gap: 12 },
+  settingsDescription: { color: colors.muted, fontSize: 11, lineHeight: 16 },
   panelTitle: { marginBottom: 2, color: '#28354A', fontSize: 16, fontWeight: '800' },
   request: { paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.line, gap: 6 },
   requestTitle: { color: '#48566B', fontSize: 12, fontWeight: '700' },

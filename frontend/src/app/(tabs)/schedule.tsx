@@ -15,7 +15,12 @@ import {
 } from '@/components/labassist-ui';
 import { colors, type ScheduleKind } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
-import { formatScheduleDate, getScheduleDateBadge, getScheduleWeekday } from '@/domain/labassist';
+import {
+  formatScheduleDate,
+  getScheduleDateBadge,
+  getScheduleWeekday,
+  sortSchedulesByCompletion,
+} from '@/domain/labassist';
 
 const days = ['Semua', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];
 
@@ -56,9 +61,11 @@ export default function ScheduleScreen() {
 
   const filtered = useMemo(() => {
     const targetKind = kind === 'Piket' ? 'picket' : 'teaching';
-    return items.filter(
-      (item) =>
-        item.kind === targetKind && (day === 'Semua' || getScheduleWeekday(item.date) === day),
+    return sortSchedulesByCompletion(
+      items.filter(
+        (item) =>
+          item.kind === targetKind && (day === 'Semua' || getScheduleWeekday(item.date) === day),
+      ),
     );
   }, [day, items, kind]);
 

@@ -1,50 +1,65 @@
-import { useRouter } from 'expo-router';
-import { useState } from 'react';
-import { Alert, StyleSheet, Text } from 'react-native';
+import { useRouter } from "expo-router";
+import { useState } from "react";
+import { Alert, StyleSheet, Text } from "react-native";
 
-import { ApiError } from '@/api/client';
-import { authApi } from '@/api/endpoints';
-import { AppButton, ChoiceChips, Page, Panel, ScreenHeading, TextField } from '@/components/labassist-ui';
-import { colors } from '@/constants/labassist';
+import { ApiError } from "@/api/client";
+import { authApi } from "@/api/endpoints";
+import {
+  AppButton,
+  Page,
+  Panel,
+  ScreenHeading,
+  TextField,
+} from "@/components/labassist-ui";
+import { colors } from "@/constants/labassist";
 
 export default function RegisterScreen() {
   const router = useRouter();
-  const [name, setName] = useState('');
-  const [nim, setNim] = useState('');
-  const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
-  const [division, setDivision] = useState('');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
+  const [name, setName] = useState("");
+  const [nim, setNim] = useState("");
+  const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [division, setDivision] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   const handleRegister = async () => {
-    if (!name.trim() || !nim.trim() || !email.trim() || !phone.trim() || !division) {
-      setError('Lengkapi semua biodata sebelum mendaftar.');
+    if (
+      !name.trim() ||
+      !nim.trim() ||
+      !email.trim() ||
+      !phone.trim() ||
+      !division.trim()
+    ) {
+      setError("Lengkapi semua biodata sebelum mendaftar.");
       return;
     }
     if (password.length < 8) {
-      setError('Password minimal 8 karakter.');
+      setError("Password minimal 8 karakter.");
       return;
     }
     setSubmitting(true);
-    setError('');
+    setError("");
     try {
       const result = await authApi.register({
         name: name.trim(),
         nim: nim.trim(),
         email: email.trim().toLowerCase(),
         phone: phone.trim(),
-        division,
+        division: division.trim(),
         password,
       });
       Alert.alert(
-        'Pendaftaran diterima',
-        result.message || 'Akun terdaftar dan menunggu persetujuan koordinator.',
-        [{ text: 'Kembali ke masuk', onPress: () => router.replace('/login') }],
+        "Pendaftaran diterima",
+        result.message ||
+          "Akun terdaftar dan menunggu persetujuan koordinator.",
+        [{ text: "Kembali ke masuk", onPress: () => router.replace("/login") }],
       );
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Gagal mendaftarkan akun.');
+      setError(
+        err instanceof ApiError ? err.message : "Gagal mendaftarkan akun.",
+      );
     } finally {
       setSubmitting(false);
     }
@@ -64,7 +79,7 @@ export default function RegisterScreen() {
           value={name}
           onChangeText={(value) => {
             setName(value);
-            setError('');
+            setError("");
           }}
           autoCapitalize="words"
           placeholder="Nama sesuai identitas"
@@ -74,7 +89,7 @@ export default function RegisterScreen() {
           value={nim}
           onChangeText={(value) => {
             setNim(value);
-            setError('');
+            setError("");
           }}
           keyboardType="number-pad"
           placeholder="Contoh: 2210512048"
@@ -84,7 +99,7 @@ export default function RegisterScreen() {
           value={email}
           onChangeText={(value) => {
             setEmail(value);
-            setError('');
+            setError("");
           }}
           keyboardType="email-address"
           autoCapitalize="none"
@@ -95,33 +110,34 @@ export default function RegisterScreen() {
           value={phone}
           onChangeText={(value) => {
             setPhone(value);
-            setError('');
+            setError("");
           }}
           keyboardType="phone-pad"
           placeholder="+62 812..."
         />
-        <ChoiceChips
+        <TextField
           label="Divisi laboratorium"
-          options={['Jaringan', 'Pemrograman', 'Multimedia']}
-          selected={division}
-          onSelect={(value) => {
+          value={division}
+          onChangeText={(value) => {
             setDivision(value);
-            setError('');
+            setError("");
           }}
+          autoCapitalize="words"
+          placeholder="Contoh: TechOps, MedOps, Public Relations"
         />
         <TextField
           label="Password"
           value={password}
           onChangeText={(value) => {
             setPassword(value);
-            setError('');
+            setError("");
           }}
           secureTextEntry
           placeholder="Minimal 8 karakter"
         />
         {error ? <Text style={styles.error}>{error}</Text> : null}
         <AppButton
-          title={submitting ? 'Mendaftar...' : 'Daftar akun'}
+          title={submitting ? "Mendaftar..." : "Daftar akun"}
           disabled={submitting}
           onPress={handleRegister}
         />
