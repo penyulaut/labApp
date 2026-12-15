@@ -8,6 +8,7 @@ import { asyncRoute, HttpError } from './errors.js';
 import { authenticate, requireAdmin } from './middleware.js';
 import { createOpaqueToken, hashToken, signAccessToken } from './security.js';
 import { readPrivatePhoto, removePrivatePhoto, savePhoto } from './storage.js';
+import { broadcastEvent, consumeStreamTicket, issueStreamTicket, registerSseClient } from './realtime.js';
 import {
   createAssistantSchema, dateSchema, idSchema, picketCheckOutSchema, registerSchema,
   schedulePayloadSchema, teachingCheckOutSchema, timeSchema, updateAssistantSchema,
@@ -28,6 +29,9 @@ const scheduleTypeMap = {
   teaching: { assignments: 'teaching_assignments', schedules: 'teaching_schedules', scheduleId: 'teaching_schedule_id', attendance: 'teaching_attendances' },
 };
 const json = (res, data, status = 200) => res.status(status).json({ data });
+const avatarMediaUrl = (userId, avatarPath) => (
+  avatarPath ? `/api/media/avatars/${userId}?v=${encodeURIComponent(avatarPath)}` : null
+);
 const userPublic = (user) => ({
   id: Number(user.id),
   nim: user.nim,
@@ -37,14 +41,34 @@ const userPublic = (user) => ({
   division: user.division,
   role: user.role,
   status: user.status,
+  avatarUrl: avatarMediaUrl(user.id, user.avatar_url),
   createdAt: user.created_at,
+});
+const utilityUrlSchema = z.string().trim().min(8).max(1000).refine((value) => {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}, 'URL harus diawali http:// atau https://.');
+const mapUtilityLink = (row) => ({
+  id: String(row.id),
+  title: row.title,
+  description: row.description || '',
+  url: row.url,
+  category: row.category || 'Form',
+  sortOrder: Number(row.sort_order),
+  isActive: Boolean(row.is_active),
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
 });
 const minLength = (length, label) => z.string().trim().min(length, `${label} minimal ${length} karakter.`);
 
 async function createSession(user) {
   const accessToken = signAccessToken(user);
   const refreshToken = createOpaqueToken();
-  const expiresAt = new Date(Date.now() + Number(process.env.REFRESH_TOKEN_DAYS || 30) * 86400000);
+  const expiresAt = new Date(Date.now() + Number(process.env.REFRESH_TOKEN_DAYS || 90) * 86400000);
   await query(
     `INSERT INTO user_tokens (user_id, token_hash, token_type, expires_at) VALUES (?, ?, 'refresh', ?)`,
     [user.id, hashToken(refreshToken), expiresAt],
@@ -168,6 +192,7 @@ apiRouter.post('/auth/register', asyncRoute(async (req, res) => {
      VALUES (?, ?, ?, ?, ?, ?, 'aslab', 'pending') RETURNING id`,
     [input.nim, input.name, input.email, passwordHash, input.phone, input.division],
   );
+  broadcastEvent('users');
   json(res, { id: Number(result[0].id), status: 'pending', message: 'Pendaftaran diterima dan menunggu verifikasi admin.' }, 201);
 }));
 
@@ -177,7 +202,7 @@ apiRouter.post('/auth/login', asyncRoute(async (req, res) => {
     password: z.string().min(1).max(72),
   }), req.body);
   const rows = await query(
-    `SELECT id, nim, name, email, phone, division, role, status, password_hash, created_at, auth_version
+    `SELECT id, nim, name, email, phone, division, role, status, avatar_url, password_hash, created_at, auth_version
      FROM users WHERE (nim = ? OR email = ?) AND deleted_at IS NULL LIMIT 1`,
     [input.identity, input.identity.toLowerCase()],
   );
@@ -199,7 +224,7 @@ apiRouter.post('/auth/refresh', asyncRoute(async (req, res) => {
   const session = await inTransaction(async (connection) => {
     const [tokens] = await connection.execute(
       `SELECT t.id AS token_id, t.user_id, u.nim, u.name, u.email, u.phone, u.division,
-        u.role, u.status, u.created_at, u.auth_version
+        u.role, u.status, u.avatar_url, u.created_at, u.auth_version
        FROM user_tokens t JOIN users u ON u.id = t.user_id
         WHERE t.token_hash = ? AND t.token_type = 'refresh' AND t.revoked_at IS NULL
          AND t.expires_at > NOW() AND u.status = 'active' AND u.deleted_at IS NULL
@@ -208,7 +233,7 @@ apiRouter.post('/auth/refresh', asyncRoute(async (req, res) => {
     );
     if (!tokens[0]) throw new HttpError(401, 'Sesi telah berakhir. Silakan masuk kembali.', 'REFRESH_TOKEN_INVALID');
     await connection.execute(`UPDATE user_tokens SET revoked_at = NOW() WHERE id = ?`, [tokens[0].token_id]);
-    const expiresAt = new Date(Date.now() + Number(process.env.REFRESH_TOKEN_DAYS || 30) * 86400000);
+    const expiresAt = new Date(Date.now() + Number(process.env.REFRESH_TOKEN_DAYS || 90) * 86400000);
     await connection.execute(
       `INSERT INTO user_tokens (user_id, token_hash, token_type, expires_at) VALUES (?, ?, 'refresh', ?)`,
       [tokens[0].user_id, hashToken(nextRefreshToken), expiresAt],
@@ -289,9 +314,56 @@ apiRouter.post('/auth/reset-password', asyncRoute(async (req, res) => {
   json(res, { changed });
 }));
 
+apiRouter.get('/events', (req, res, next) => {
+  const userId = consumeStreamTicket(typeof req.query.ticket === 'string' ? req.query.ticket : '');
+  if (!userId) return next(new HttpError(401, 'Tiket stream tidak valid atau kedaluwarsa.', 'UNAUTHENTICATED'));
+  registerSseClient(req, res);
+});
+
 apiRouter.use(authenticate);
 
+apiRouter.post('/events/ticket', (req, res) => {
+  json(res, { ticket: issueStreamTicket(req.user.id) });
+});
+
 apiRouter.get('/me', asyncRoute(async (req, res) => json(res, userPublic(req.user))));
+
+apiRouter.post('/me/avatar', upload.single('photo'), asyncRoute(async (req, res) => {
+  if (!req.file) throw new HttpError(400, 'Foto profil wajib dipilih.', 'PHOTO_REQUIRED');
+  const previousRows = await query(`SELECT avatar_url FROM users WHERE id = ?`, [req.user.id]);
+  const previousPath = previousRows[0]?.avatar_url || null;
+  const photoPath = await savePhoto(req.file, 'avatars');
+  try {
+    const updatedRows = await query(
+      `UPDATE users SET avatar_url = ? WHERE id = ?
+       RETURNING id, nim, name, email, phone, division, role, status, avatar_url, created_at`,
+      [photoPath, req.user.id],
+    );
+    if (previousPath && previousPath !== photoPath) {
+      await removePrivatePhoto(previousPath).catch(() => {});
+    }
+    broadcastEvent('users');
+    json(res, userPublic(updatedRows[0]));
+  } catch (error) {
+    await removePrivatePhoto(photoPath).catch(() => {});
+    throw error;
+  }
+}));
+
+apiRouter.delete('/me/avatar', asyncRoute(async (req, res) => {
+  const previousRows = await query(`SELECT avatar_url FROM users WHERE id = ?`, [req.user.id]);
+  const previousPath = previousRows[0]?.avatar_url || null;
+  const updatedRows = await query(
+    `UPDATE users SET avatar_url = NULL WHERE id = ?
+     RETURNING id, nim, name, email, phone, division, role, status, avatar_url, created_at`,
+    [req.user.id],
+  );
+  if (previousPath) {
+    await removePrivatePhoto(previousPath).catch(() => {});
+  }
+  broadcastEvent('users');
+  json(res, userPublic(updatedRows[0]));
+}));
 
 apiRouter.patch('/me/password', asyncRoute(async (req, res) => {
   const input = validateBody(z.object({
@@ -308,10 +380,11 @@ apiRouter.patch('/me/password', asyncRoute(async (req, res) => {
 }));
 
 apiRouter.get('/dashboard', asyncRoute(async (req, res) => {
-  const [picket, teaching, announcements, picketRosterRows] = await Promise.all([
+  const [picket, teaching, announcements, picketRosterRows, utilities] = await Promise.all([
     makeScheduleQuery(req.user.id, req.user.role === 'admin', 'picket', { startDate: '2000-01-01', endDate: '2099-12-31' }),
     makeScheduleQuery(req.user.id, req.user.role === 'admin', 'teaching', { startDate: '2000-01-01', endDate: '2099-12-31' }),
-    query(`SELECT a.id, a.title, a.content, a.created_at, u.name AS author_name, u.role AS author_role
+    query(`SELECT a.id, a.title, a.content, a.created_at, u.id AS author_id, u.name AS author_name, u.role AS author_role, u.avatar_url AS author_avatar_url,
+        (SELECT COUNT(*)::integer FROM announcement_comments c WHERE c.announcement_id = a.id AND c.deleted_at IS NULL) AS comment_count
       FROM announcements a JOIN users u ON u.id = a.created_by
       WHERE a.is_active = TRUE ORDER BY a.created_at DESC LIMIT 10`),
     query(`SELECT s.id, s.room_name,
@@ -325,6 +398,8 @@ apiRouter.get('/dashboard', asyncRoute(async (req, res) => {
         AND a.status <> 'excused'
       GROUP BY s.id, s.room_name, s.start_time, s.end_time
       ORDER BY s.start_time, s.room_name`),
+    query(`SELECT id, title, description, url, category, sort_order, is_active, created_at, updated_at
+      FROM utility_links WHERE is_active = TRUE ORDER BY sort_order ASC, id ASC`),
   ]);
   const todayRows = await query(`SELECT CURRENT_DATE::text AS today`);
   const today = todayRows[0].today;
@@ -386,7 +461,10 @@ apiRouter.get('/dashboard', asyncRoute(async (req, res) => {
       createdAt: item.created_at,
       author: item.author_name,
       role: item.author_role,
+      authorAvatarUrl: avatarMediaUrl(item.author_id, item.author_avatar_url),
+      commentCount: Number(item.comment_count || 0),
     })),
+    utilities: utilities.map(mapUtilityLink),
   });
 }));
 
@@ -446,6 +524,7 @@ apiRouter.post('/schedules', requireAdmin, asyncRoute(async (req, res) => {
     }
     return result.insertId;
   });
+  broadcastEvent('schedules');
   json(res, { id: String(id), message: 'Jadwal berhasil dibuat.' }, 201);
 }));
 
@@ -557,6 +636,7 @@ apiRouter.patch('/schedules/:kind/:id', requireAdmin, asyncRoute(async (req, res
       );
     }
   });
+  broadcastEvent('schedules');
   json(res, { id: String(id), message: 'Jadwal berhasil diperbarui.' });
 }));
 
@@ -627,6 +707,7 @@ apiRouter.delete('/schedules/:kind/:id', requireAdmin, asyncRoute(async (req, re
       console.error('Failed to remove schedule-related photo after permanent deletion.', error);
     }
   }
+  broadcastEvent('schedules');
   json(res, {
     message: 'Jadwal dan data terkait berhasil dihapus permanen.',
     ...(photoCleanupFailed
@@ -636,10 +717,20 @@ apiRouter.delete('/schedules/:kind/:id', requireAdmin, asyncRoute(async (req, re
 }));
 
 apiRouter.get('/announcements', asyncRoute(async (_req, res) => {
-  const rows = await query(`SELECT a.id, a.title, a.content, a.created_at, u.name AS author, u.role
+  const rows = await query(`SELECT a.id, a.title, a.content, a.created_at, u.id AS author_id, u.name AS author, u.role, u.avatar_url AS author_avatar_url,
+      (SELECT COUNT(*)::integer FROM announcement_comments c WHERE c.announcement_id = a.id AND c.deleted_at IS NULL) AS comment_count
     FROM announcements a JOIN users u ON u.id = a.created_by
     WHERE a.is_active = TRUE ORDER BY a.created_at DESC`);
-  json(res, rows.map((row) => ({ id: String(row.id), title: row.title, content: row.content, createdAt: row.created_at, author: row.author, role: row.role })));
+  json(res, rows.map((row) => ({
+    id: String(row.id),
+    title: row.title,
+    content: row.content,
+    createdAt: row.created_at,
+    author: row.author,
+    role: row.role,
+    authorAvatarUrl: avatarMediaUrl(row.author_id, row.author_avatar_url),
+    commentCount: Number(row.comment_count || 0),
+  })));
 }));
 
 apiRouter.post('/announcements', requireAdmin, asyncRoute(async (req, res) => {
@@ -648,19 +739,103 @@ apiRouter.post('/announcements', requireAdmin, asyncRoute(async (req, res) => {
     content: z.string().trim().min(5).max(10000),
   }), req.body);
   const rows = await query(`INSERT INTO announcements (title, content, created_by) VALUES (?, ?, ?) RETURNING id`, [input.title, input.content, req.user.id]);
+  broadcastEvent('announcements');
   json(res, { id: String(rows[0].id), ...input }, 201);
 }));
 
 apiRouter.delete('/announcements/:id', requireAdmin, asyncRoute(async (req, res) => {
   const [, result] = await execute(`UPDATE announcements SET is_active = FALSE WHERE id = ? AND is_active = TRUE`, [idSchema.parse(req.params.id)]);
   if (!result.affectedRows) throw new HttpError(404, 'Pengumuman tidak ditemukan.', 'ANNOUNCEMENT_NOT_FOUND');
+  broadcastEvent('announcements');
   json(res, { message: 'Pengumuman diarsipkan.' });
 }));
 
+apiRouter.get('/announcements/:id/comments', asyncRoute(async (req, res) => {
+  const announcementId = idSchema.parse(req.params.id);
+  const existing = await query(`SELECT id FROM announcements WHERE id = ? AND is_active = TRUE`, [announcementId]);
+  if (!existing[0]) throw new HttpError(404, 'Pengumuman tidak ditemukan.', 'ANNOUNCEMENT_NOT_FOUND');
+  const rows = await query(
+    `SELECT c.id, c.announcement_id, c.user_id, c.content, c.created_at,
+       u.name AS author, u.role, u.avatar_url
+     FROM announcement_comments c
+     JOIN users u ON u.id = c.user_id AND u.deleted_at IS NULL
+     WHERE c.announcement_id = ? AND c.deleted_at IS NULL
+     ORDER BY c.created_at ASC, c.id ASC`,
+    [announcementId],
+  );
+  json(res, rows.map((row) => ({
+    id: String(row.id),
+    announcementId: String(row.announcement_id),
+    userId: Number(row.user_id),
+    author: row.author,
+    role: row.role,
+    avatarUrl: avatarMediaUrl(row.user_id, row.avatar_url),
+    content: row.content,
+    createdAt: row.created_at,
+  })));
+}));
+
+apiRouter.post('/announcements/:id/comments', asyncRoute(async (req, res) => {
+  const announcementId = idSchema.parse(req.params.id);
+  const input = validateBody(z.object({
+    content: z.string().trim().min(1, 'Komentar tidak boleh kosong.').max(2000),
+  }), req.body);
+  const existing = await query(`SELECT id FROM announcements WHERE id = ? AND is_active = TRUE`, [announcementId]);
+  if (!existing[0]) throw new HttpError(404, 'Pengumuman tidak ditemukan.', 'ANNOUNCEMENT_NOT_FOUND');
+  const inserted = await query(
+    `INSERT INTO announcement_comments (announcement_id, user_id, content)
+     VALUES (?, ?, ?) RETURNING id, announcement_id, user_id, content, created_at`,
+    [announcementId, req.user.id, input.content],
+  );
+  const row = inserted[0];
+  broadcastEvent('announcements', { announcementId: String(announcementId) });
+  json(res, {
+    id: String(row.id),
+    announcementId: String(row.announcement_id),
+    userId: Number(row.user_id),
+    author: req.user.name,
+    role: req.user.role,
+    avatarUrl: avatarMediaUrl(req.user.id, req.user.avatar_url),
+    content: row.content,
+    createdAt: row.created_at,
+  }, 201);
+}));
+
+apiRouter.delete('/announcements/:id/comments/:commentId', asyncRoute(async (req, res) => {
+  const announcementId = idSchema.parse(req.params.id);
+  const commentId = idSchema.parse(req.params.commentId);
+  const rows = await query(
+    `SELECT id, user_id FROM announcement_comments
+     WHERE id = ? AND announcement_id = ? AND deleted_at IS NULL`,
+    [commentId, announcementId],
+  );
+  if (!rows[0]) throw new HttpError(404, 'Komentar tidak ditemukan.', 'COMMENT_NOT_FOUND');
+  if (req.user.role !== 'admin' && Number(rows[0].user_id) !== Number(req.user.id)) {
+    throw new HttpError(403, 'Anda tidak dapat menghapus komentar orang lain.', 'FORBIDDEN');
+  }
+  await execute(`UPDATE announcement_comments SET deleted_at = NOW() WHERE id = ?`, [commentId]);
+  broadcastEvent('announcements', { announcementId: String(announcementId) });
+  json(res, { message: 'Komentar dihapus.' });
+}));
+
+apiRouter.get('/utilities', asyncRoute(async (_req, res) => {
+  const rows = await query(
+    `SELECT id, title, description, url, category, sort_order, is_active, created_at, updated_at
+     FROM utility_links WHERE is_active = TRUE ORDER BY sort_order ASC, id ASC`,
+  );
+  json(res, rows.map(mapUtilityLink));
+}));
+
 apiRouter.get('/users/assistants', asyncRoute(async (_req, res) => {
-  const rows = await query(`SELECT id, nim, name, division FROM users
+  const rows = await query(`SELECT id, nim, name, division, avatar_url FROM users
     WHERE role = 'aslab' AND status = 'active' AND deleted_at IS NULL ORDER BY name`);
-  json(res, rows.map((row) => ({ id: Number(row.id), nim: row.nim, name: row.name, division: row.division })));
+  json(res, rows.map((row) => ({
+    id: Number(row.id),
+    nim: row.nim,
+    name: row.name,
+    division: row.division,
+    avatarUrl: avatarMediaUrl(row.id, row.avatar_url),
+  })));
 }));
 
 apiRouter.post('/attendances/:kind/check-in', upload.single('photo'), asyncRoute(async (req, res) => {
@@ -687,6 +862,7 @@ apiRouter.post('/attendances/:kind/check-in', upload.single('photo'), asyncRoute
         ? [scheduleId, req.user.id, schedule.schedule_date, photoPath, arrivalStatus]
         : [scheduleId, req.user.id, photoPath, arrivalStatus],
     );
+    broadcastEvent('attendances');
     json(res, { id: String(result[0].id), sessionStatus: 'in_progress', arrivalStatus }, 201);
   } catch (error) {
     await removePrivatePhoto(photoPath);
@@ -735,6 +911,7 @@ apiRouter.post('/attendances/:kind/check-out', upload.single('photo'), asyncRout
         [scheduleId, req.user.id],
       );
     });
+    broadcastEvent('attendances');
     json(res, { id: String(current.id), sessionStatus: 'completed' });
   } catch (error) {
     await removePrivatePhoto(photoPath);
@@ -841,6 +1018,7 @@ apiRouter.post('/leaves', upload.single('photo'), asyncRoute(async (req, res) =>
        VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
       [req.user.id, input.scheduleType, input.assignmentId, input.leaveType, input.reason, photoPath],
     );
+    broadcastEvent('leaves');
     json(res, { id: String(rows[0].id), status: 'pending' }, 201);
   } catch (error) {
     await removePrivatePhoto(photoPath);
@@ -886,6 +1064,7 @@ apiRouter.post('/swaps', asyncRoute(async (req, res) => {
      VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
     [req.user.id, input.substituteId, input.scheduleType, input.requesterAssignmentId, input.substituteAssignmentId || null, input.reason],
   );
+  broadcastEvent('swaps');
   json(res, { id: String(rows[0].id), status: 'pending_substitute' }, 201);
 }));
 
@@ -913,13 +1092,14 @@ apiRouter.patch('/swaps/:id/substitute-decision', asyncRoute(async (req, res) =>
     [approve ? 'pending_admin' : 'rejected', idSchema.parse(req.params.id), req.user.id],
   );
   if (!result.affectedRows) throw new HttpError(404, 'Permintaan tidak ditemukan atau sudah ditinjau.', 'SWAP_NOT_FOUND');
+  broadcastEvent('swaps');
   json(res, { status: approve ? 'pending_admin' : 'rejected' });
 }));
 
 apiRouter.get('/admin/users', requireAdmin, asyncRoute(async (req, res) => {
   const status = z.enum(['pending', 'active', 'inactive']).optional().parse(req.query.status);
   const rows = await query(
-    `SELECT id, nim, name, email, phone, division, role, status, created_at
+    `SELECT id, nim, name, email, phone, division, role, status, avatar_url, created_at
      FROM users WHERE deleted_at IS NULL AND role = 'aslab' ${status ? 'AND status = ?' : ''}
      ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, created_at DESC`,
     status ? [status] : [],
@@ -932,9 +1112,10 @@ apiRouter.post('/admin/users', requireAdmin, asyncRoute(async (req, res) => {
   const passwordHash = await bcrypt.hash(input.password, 12);
   const rows = await query(
     `INSERT INTO users (nim, name, email, password_hash, phone, division, role, status)
-     VALUES (?, ?, ?, ?, ?, ?, 'aslab', ?) RETURNING id, nim, name, email, phone, division, role, status, created_at`,
+     VALUES (?, ?, ?, ?, ?, ?, 'aslab', ?) RETURNING id, nim, name, email, phone, division, role, status, avatar_url, created_at`,
     [input.nim, input.name, input.email, passwordHash, input.phone, input.division, input.status],
   );
+  broadcastEvent('users');
   json(res, userPublic(rows[0]), 201);
 }));
 
@@ -952,7 +1133,7 @@ apiRouter.patch('/admin/users/:id', requireAdmin, asyncRoute(async (req, res) =>
       `UPDATE users SET nim = ?, name = ?, email = ?, phone = ?, division = ?,
         status = ?, password_hash = COALESCE(?, password_hash), auth_version = auth_version + 1
        WHERE id = ? AND role = 'aslab' AND deleted_at IS NULL
-       RETURNING id, nim, name, email, phone, division, role, status, created_at`,
+       RETURNING id, nim, name, email, phone, division, role, status, avatar_url, created_at`,
       [input.nim, input.name, input.email, input.phone, input.division, input.status, passwordHash, id],
     );
     await connection.execute(
@@ -961,6 +1142,7 @@ apiRouter.patch('/admin/users/:id', requireAdmin, asyncRoute(async (req, res) =>
     );
     return rows[0];
   });
+  broadcastEvent('users');
   json(res, userPublic(user));
 }));
 
@@ -981,6 +1163,7 @@ apiRouter.delete('/admin/users/:id', requireAdmin, asyncRoute(async (req, res) =
       [id],
     );
   });
+  broadcastEvent('users');
   json(res, { message: 'Akun asisten dihapus dan sesi aktif telah dicabut.' });
 }));
 
@@ -991,6 +1174,7 @@ apiRouter.patch('/admin/users/:id/status', requireAdmin, asyncRoute(async (req, 
     [status, idSchema.parse(req.params.id)],
   );
   if (!result.affectedRows) throw new HttpError(404, 'Pendaftaran tidak ditemukan atau sudah ditinjau.', 'USER_NOT_FOUND');
+  broadcastEvent('users');
   json(res, { status });
 }));
 
@@ -1019,6 +1203,7 @@ apiRouter.patch('/admin/leaves/:id/decision', requireAdmin, asyncRoute(async (re
       await connection.execute(`UPDATE ${table} SET status = 'excused' WHERE id = ? AND user_id = ?`, [rows[0].assignment_id, rows[0].user_id]);
     }
   });
+  broadcastEvent('leaves');
   json(res, { status });
 }));
 
@@ -1109,6 +1294,7 @@ apiRouter.patch('/admin/swaps/:id/decision', requireAdmin, asyncRoute(async (req
     }
     await connection.execute(`UPDATE shift_swaps SET status = ?, reviewed_by = ? WHERE id = ?`, [status, req.user.id, swap.id]);
   });
+  broadcastEvent('swaps');
   json(res, { status });
 }));
 
@@ -1133,7 +1319,91 @@ apiRouter.patch('/admin/settings', requireAdmin, asyncRoute(async (req, res) => 
       );
     }
   });
+  broadcastEvent('settings');
   json(res, values);
+}));
+
+apiRouter.get('/admin/utilities', requireAdmin, asyncRoute(async (_req, res) => {
+  const rows = await query(
+    `SELECT id, title, description, url, category, sort_order, is_active, created_at, updated_at
+     FROM utility_links ORDER BY sort_order ASC, id ASC`,
+  );
+  json(res, rows.map(mapUtilityLink));
+}));
+
+apiRouter.post('/admin/utilities', requireAdmin, asyncRoute(async (req, res) => {
+  const input = validateBody(z.object({
+    title: z.string().trim().min(2, 'Judul minimal 2 karakter.').max(150),
+    description: z.string().trim().max(500).optional().default(''),
+    url: utilityUrlSchema,
+    category: z.string().trim().min(2).max(60).optional().default('Form'),
+    isActive: z.boolean().optional().default(true),
+  }), req.body);
+  const rows = await query(
+    `INSERT INTO utility_links (title, description, url, category, sort_order, is_active, created_by)
+     VALUES (?, ?, ?, ?, COALESCE((SELECT MAX(sort_order) FROM utility_links), 0) + 1, ?, ?)
+     RETURNING id, title, description, url, category, sort_order, is_active, created_at, updated_at`,
+    [input.title, input.description, input.url, input.category, input.isActive, req.user.id],
+  );
+  broadcastEvent('utilities');
+  json(res, mapUtilityLink(rows[0]), 201);
+}));
+
+apiRouter.patch('/admin/utilities/reorder', requireAdmin, asyncRoute(async (req, res) => {
+  const { orderedIds } = validateBody(z.object({
+    orderedIds: z.array(idSchema).min(1),
+  }), req.body);
+  if (new Set(orderedIds).size !== orderedIds.length) {
+    throw new HttpError(400, 'Urutan ID utilitas tidak boleh duplikat.', 'DUPLICATE_UTILITY_ID');
+  }
+  await inTransaction(async (connection) => {
+    for (let index = 0; index < orderedIds.length; index += 1) {
+      await connection.execute(
+        `UPDATE utility_links SET sort_order = ? WHERE id = ?`,
+        [index + 1, orderedIds[index]],
+      );
+    }
+  });
+  broadcastEvent('utilities');
+  json(res, { message: 'Urutan tautan utilitas diperbarui.' });
+}));
+
+apiRouter.patch('/admin/utilities/:id', requireAdmin, asyncRoute(async (req, res) => {
+  const id = idSchema.parse(req.params.id);
+  const input = validateBody(z.object({
+    title: z.string().trim().min(2, 'Judul minimal 2 karakter.').max(150).optional(),
+    description: z.string().trim().max(500).optional(),
+    url: utilityUrlSchema.optional(),
+    category: z.string().trim().min(2).max(60).optional(),
+    isActive: z.boolean().optional(),
+  }).refine((val) => Object.keys(val).length > 0, 'Minimal satu kolom harus diubah.'), req.body);
+
+  const existing = await query(`SELECT * FROM utility_links WHERE id = ?`, [id]);
+  if (!existing[0]) throw new HttpError(404, 'Tautan utilitas tidak ditemukan.', 'UTILITY_NOT_FOUND');
+
+  const rows = await query(
+    `UPDATE utility_links
+     SET title = ?, description = ?, url = ?, category = ?, is_active = ?
+     WHERE id = ?
+     RETURNING id, title, description, url, category, sort_order, is_active, created_at, updated_at`,
+    [
+      input.title ?? existing[0].title,
+      input.description ?? existing[0].description,
+      input.url ?? existing[0].url,
+      input.category ?? existing[0].category,
+      input.isActive !== undefined ? input.isActive : existing[0].is_active,
+      id,
+    ],
+  );
+  broadcastEvent('utilities');
+  json(res, mapUtilityLink(rows[0]));
+}));
+
+apiRouter.delete('/admin/utilities/:id', requireAdmin, asyncRoute(async (req, res) => {
+  const [, result] = await execute(`DELETE FROM utility_links WHERE id = ?`, [idSchema.parse(req.params.id)]);
+  if (!result.affectedRows) throw new HttpError(404, 'Tautan utilitas tidak ditemukan.', 'UTILITY_NOT_FOUND');
+  broadcastEvent('utilities');
+  json(res, { message: 'Tautan utilitas dihapus.' });
 }));
 
 apiRouter.get('/reports/attendance.csv', requireAdmin, asyncRoute(async (req, res) => {
@@ -1185,6 +1455,18 @@ apiRouter.get('/media/attendance/:kind/:id/:side', asyncRoute(async (req, res) =
   }
   const buffer = await readPrivatePhoto(rows[0].path);
   res.set('Cache-Control', 'private, no-store');
+  res.type(rows[0].path.endsWith('.png') ? 'image/png' : rows[0].path.endsWith('.webp') ? 'image/webp' : 'image/jpeg').send(buffer);
+}));
+
+apiRouter.get('/media/avatars/:userId', asyncRoute(async (req, res) => {
+  const userId = idSchema.parse(req.params.userId);
+  const rows = await query(
+    `SELECT avatar_url AS path FROM users WHERE id = ? AND deleted_at IS NULL`,
+    [userId],
+  );
+  if (!rows[0] || !rows[0].path) throw new HttpError(404, 'Foto profil tidak ditemukan.', 'MEDIA_NOT_FOUND');
+  const buffer = await readPrivatePhoto(rows[0].path);
+  res.set('Cache-Control', 'private, max-age=3600');
   res.type(rows[0].path.endsWith('.png') ? 'image/png' : rows[0].path.endsWith('.webp') ? 'image/webp' : 'image/jpeg').send(buffer);
 }));
 

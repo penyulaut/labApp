@@ -9,6 +9,7 @@ import {
 } from 'react';
 
 import {
+  ApiError,
   clearAuthTokens,
   getAccessToken,
   getRefreshToken,
@@ -17,6 +18,8 @@ import {
   setOnUnauthorized,
 } from '@/api/client';
 import { authApi } from '@/api/endpoints';
+import { subscribeRealtime } from '@/api/realtime';
+import { getStoredUser, saveStoredUser } from '@/api/storage';
 import type { ApiSchedule, User } from '@/api/types';
 
 type LabAssistContextValue = {
@@ -26,6 +29,7 @@ type LabAssistContextValue = {
   login: (identity: string, password: string) => Promise<User>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<User | null>;
+  updateUser: (nextUser: User) => Promise<void>;
   dataVersion: number;
   bumpDataVersion: () => void;
   selectedSchedule: ApiSchedule | null;
@@ -48,6 +52,11 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
     setDataVersion((current) => current + 1);
   }, []);
 
+  const updateUser = useCallback(async (nextUser: User) => {
+    setUser(nextUser);
+    await saveStoredUser(nextUser);
+  }, []);
+
   useEffect(() => {
     setOnUnauthorized(() => {
       setUser(null);
@@ -58,20 +67,33 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
     let active = true;
     (async () => {
       try {
-        const stored = await initAuthTokens();
+        const [stored, cachedUser] = await Promise.all([
+          initAuthTokens(),
+          getStoredUser(),
+        ]);
         if (!stored.accessToken && !stored.refreshToken) {
           return;
         }
+        if (active && cachedUser) {
+          setUser(cachedUser);
+          setAccessToken(stored.accessToken);
+          setIsHydrating(false);
+        }
         const me = await authApi.me();
+        await saveStoredUser(me);
         if (active) {
           setUser(me);
           setAccessToken(getAccessToken());
         }
-      } catch {
-        await clearAuthTokens();
-        if (active) {
-          setUser(null);
-          setAccessToken(null);
+      } catch (err) {
+        const isAuthFailure =
+          err instanceof ApiError && (err.status === 401 || err.status === 403);
+        if (isAuthFailure || !(await getStoredUser())) {
+          await clearAuthTokens();
+          if (active) {
+            setUser(null);
+            setAccessToken(null);
+          }
         }
       } finally {
         if (active) {
@@ -88,7 +110,10 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
 
   const login = useCallback(async (identity: string, password: string) => {
     const session = await authApi.login({ identity: identity.trim(), password });
-    await setAuthTokens(session.accessToken, session.refreshToken);
+    await Promise.all([
+      setAuthTokens(session.accessToken, session.refreshToken),
+      saveStoredUser(session.user),
+    ]);
     setUser(session.user);
     setAccessToken(session.accessToken);
     setDataVersion((current) => current + 1);
@@ -115,6 +140,7 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
   const refreshUser = useCallback(async () => {
     try {
       const me = await authApi.me();
+      await saveStoredUser(me);
       setUser(me);
       setAccessToken(getAccessToken());
       return me;
@@ -122,6 +148,17 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
       return null;
     }
   }, []);
+
+  const currentUserId = user?.id ?? null;
+  useEffect(() => {
+    if (!currentUserId) return;
+    return subscribeRealtime((topic) => {
+      setDataVersion((current) => current + 1);
+      if (topic === 'users') {
+        void refreshUser();
+      }
+    });
+  }, [currentUserId, refreshUser]);
 
   const value = useMemo(
     () => ({
@@ -131,6 +168,7 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
       login,
       logout,
       refreshUser,
+      updateUser,
       dataVersion,
       bumpDataVersion,
       selectedSchedule,
@@ -148,6 +186,7 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
       logout,
       refreshUser,
       selectedSchedule,
+      updateUser,
       user,
     ],
   );

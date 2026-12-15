@@ -213,7 +213,14 @@ ALTER TABLE shift_swaps ENABLE ROW LEVEL SECURITY;
 ALTER TABLE leave_requests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app_settings ENABLE ROW LEVEL SECURITY;
 
-REVOKE ALL ON TABLE users, user_tokens, announcements, picket_schedules,
-  picket_schedule_assignments, teaching_schedules, teaching_assignments,
-  picket_attendances, teaching_attendances, shift_swaps, leave_requests,
-  app_settings FROM anon, authenticated;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon')
+     AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON TABLE users, user_tokens, announcements, picket_schedules,
+      picket_schedule_assignments, teaching_schedules, teaching_assignments,
+      picket_attendances, teaching_attendances, shift_swaps, leave_requests,
+      app_settings FROM anon, authenticated';
+  END IF;
+END
+$$;

@@ -1,6 +1,6 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
 import { dashboardApi } from '@/api/endpoints';
@@ -27,24 +27,28 @@ import { showAlert } from '@/utils/alert';
 
 export default function DashboardScreen() {
   const router = useRouter();
-  const { user, setSelectedSchedule } = useLabAssist();
+  const { user, dataVersion, setSelectedSchedule } = useLabAssist();
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
 
-  const loadDashboard = useCallback(async (isRefresh = false) => {
+  const loadDashboard = useCallback(async (isRefresh = false, silent = false) => {
     if (isRefresh) {
       setRefreshing(true);
-    } else {
+    } else if (!silent) {
       setLoading(true);
     }
-    setError('');
+    if (!silent) {
+      setError('');
+    }
     try {
       const data = await dashboardApi.get();
       setDashboard(data);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Gagal memuat ringkasan dashboard.');
+      if (!silent) {
+        setError(err instanceof ApiError ? err.message : 'Gagal memuat ringkasan dashboard.');
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -57,6 +61,14 @@ export default function DashboardScreen() {
       void loadDashboard(false);
     }, [loadDashboard, user]),
   );
+
+  useEffect(() => {
+    if (!user || dataVersion === 0) return;
+    const timer = setTimeout(() => {
+      void loadDashboard(false, true);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [dataVersion, loadDashboard, user]);
 
   const firstName = user?.name.trim().split(/\s+/)[0] || 'Asisten';
   const stats = dashboard?.stats ?? {
@@ -79,6 +91,15 @@ export default function DashboardScreen() {
             people: item.people,
           }));
   const latestAnnouncement = dashboard?.announcements?.[0] ?? null;
+  const utilities = dashboard?.utilities ?? [];
+
+  const openUtilityUrl = (url: string) => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.open(url, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    void Linking.openURL(url);
+  };
 
   return (
     <Page refreshing={refreshing} onRefresh={() => void loadDashboard(true)}>
@@ -222,7 +243,10 @@ export default function DashboardScreen() {
               {latestAnnouncement.content}
             </Text>
             <View style={styles.authorRow}>
-              <Avatar initials={getInitials(latestAnnouncement.author)} />
+              <Avatar
+                initials={getInitials(latestAnnouncement.author)}
+                avatarUrl={latestAnnouncement.authorAvatarUrl}
+              />
               <View>
                 <Text style={styles.authorName}>{latestAnnouncement.author}</Text>
                 <Text style={styles.authorRole}>
@@ -233,12 +257,49 @@ export default function DashboardScreen() {
                 accessibilityRole="button"
                 style={styles.readMore}
                 onPress={() => router.push('/announcements')}>
-                <Text style={styles.readMoreText}>Baca →</Text>
+                <Text style={styles.readMoreText}>
+                  {latestAnnouncement.commentCount
+                    ? `${latestAnnouncement.commentCount} komentar · Baca →`
+                    : 'Baca →'}
+                </Text>
               </Pressable>
             </View>
           </>
         ) : (
           <Text style={styles.emptyText}>Belum ada pengumuman terbaru.</Text>
+        )}
+      </Panel>
+
+      <Panel style={styles.utilityPanel}>
+        <SectionTitle
+          title="Utilitas & Tautan Form"
+          subtitle="Formulir dan tautan penting laboratorium"
+        />
+        {utilities.length ? (
+          <View style={styles.utilityList}>
+            {utilities.map((item) => (
+              <Pressable
+                key={item.id}
+                accessibilityRole="link"
+                onPress={() => openUtilityUrl(item.url)}
+                style={({ pressed }) => [styles.utilityItem, pressed && styles.utilityPressed]}>
+                <View style={styles.utilityCopy}>
+                  <View style={styles.utilityTop}>
+                    <View style={styles.utilityBadge}>
+                      <Text style={styles.utilityBadgeText}>{item.category || 'Form'}</Text>
+                    </View>
+                    <Text style={styles.utilityTitle}>{item.title}</Text>
+                  </View>
+                  {item.description ? (
+                    <Text style={styles.utilityDesc}>{item.description}</Text>
+                  ) : null}
+                </View>
+                <Text style={styles.utilityArrow}>↗</Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : (
+          <Text style={styles.emptyText}>Belum ada tautan utilitas yang tersedia.</Text>
         )}
       </Panel>
 
@@ -332,5 +393,28 @@ const styles = StyleSheet.create({
   authorRole: { marginTop: 2, color: colors.softMuted, fontSize: 10 },
   readMore: { marginLeft: 'auto', padding: 8 },
   readMoreText: { color: colors.greenDark, fontSize: 11, fontWeight: '700' },
+  utilityPanel: { gap: 12 },
+  utilityList: { gap: 10 },
+  utilityItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingTop: 11,
+    borderTopWidth: 1,
+    borderTopColor: colors.line,
+  },
+  utilityPressed: { opacity: 0.72 },
+  utilityCopy: { flex: 1, gap: 4 },
+  utilityTop: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+  utilityBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 6,
+    backgroundColor: colors.greenSoft,
+  },
+  utilityBadgeText: { color: colors.greenDark, fontSize: 9, fontWeight: '800' },
+  utilityTitle: { color: colors.ink, fontSize: 13, fontWeight: '700' },
+  utilityDesc: { color: colors.muted, fontSize: 11, lineHeight: 16 },
+  utilityArrow: { color: colors.greenDark, fontSize: 16, fontWeight: '700', paddingHorizontal: 4 },
   quickActions: { flexDirection: 'row', gap: 10 },
 });

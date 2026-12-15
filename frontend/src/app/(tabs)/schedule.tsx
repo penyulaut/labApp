@@ -1,5 +1,5 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
@@ -26,7 +26,7 @@ const days = ['Semua', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Mi
 
 export default function ScheduleScreen() {
   const router = useRouter();
-  const { user, setSelectedSchedule } = useLabAssist();
+  const { user, dataVersion, setSelectedSchedule } = useLabAssist();
   const [kind, setKind] = useState<ScheduleKind>('Piket');
   const [day, setDay] = useState('Semua');
   const [items, setItems] = useState<ApiSchedule[]>([]);
@@ -34,18 +34,22 @@ export default function ScheduleScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
 
-  const loadSchedules = useCallback(async (isRefresh = false) => {
+  const loadSchedules = useCallback(async (isRefresh = false, silent = false) => {
     if (isRefresh) {
       setRefreshing(true);
-    } else {
+    } else if (!silent) {
       setLoading(true);
     }
-    setError('');
+    if (!silent) {
+      setError('');
+    }
     try {
       const data = await scheduleApi.list();
       setItems(data);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Gagal memuat jadwal.');
+      if (!silent) {
+        setError(err instanceof ApiError ? err.message : 'Gagal memuat jadwal.');
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -58,6 +62,14 @@ export default function ScheduleScreen() {
       void loadSchedules(false);
     }, [loadSchedules, user]),
   );
+
+  useEffect(() => {
+    if (!user || dataVersion === 0) return;
+    const timer = setTimeout(() => {
+      void loadSchedules(false, true);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [dataVersion, loadSchedules, user]);
 
   const filtered = useMemo(() => {
     const targetKind = kind === 'Piket' ? 'picket' : 'teaching';

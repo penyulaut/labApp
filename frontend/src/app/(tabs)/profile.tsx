@@ -1,9 +1,10 @@
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { Platform, StyleSheet, Text, View } from "react-native";
 
 import { ApiError } from "@/api/client";
 import { authApi } from "@/api/endpoints";
+import { compressPhotoUnderLimit } from "@/api/photo";
 import { formatIsoDate, getInitials } from "@/api/types";
 import {
   AppButton,
@@ -19,8 +20,9 @@ import { showAlert } from "@/utils/alert";
 
 export default function ProfileScreen() {
   const router = useRouter();
-  const { user, logout, refreshUser } = useLabAssist();
+  const { user, logout, refreshUser, updateUser, bumpDataVersion } = useLabAssist();
   const [refreshing, setRefreshing] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -84,6 +86,65 @@ export default function ProfileScreen() {
     ]);
   };
 
+  const handlePickAvatar = () => {
+    if (Platform.OS !== "web") {
+      router.push({ pathname: "/attendance", params: { mode: "avatar" } });
+      return;
+    }
+    if (typeof document === "undefined") return;
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      void (async () => {
+        setUploadingAvatar(true);
+        const tempUrl = URL.createObjectURL(file);
+        try {
+          const compressed = await compressPhotoUnderLimit(tempUrl);
+          const updated = await authApi.uploadAvatar(compressed);
+          await updateUser(updated);
+          bumpDataVersion();
+          showAlert("Foto profil diperbarui", "Foto profil Anda sudah disimpan.");
+        } catch (err) {
+          showAlert(
+            "Gagal mengunggah foto",
+            err instanceof Error ? err.message : "Terjadi kesalahan.",
+          );
+        } finally {
+          URL.revokeObjectURL(tempUrl);
+          setUploadingAvatar(false);
+        }
+      })();
+    };
+    input.click();
+  };
+
+  const handleRemoveAvatar = () => {
+    showAlert("Hapus foto profil?", "Foto profil akan dikembalikan ke inisial.", [
+      { text: "Batal", style: "cancel" },
+      {
+        text: "Hapus",
+        onPress: async () => {
+          setUploadingAvatar(true);
+          try {
+            const updated = await authApi.deleteAvatar();
+            await updateUser(updated);
+            bumpDataVersion();
+          } catch (err) {
+            showAlert(
+              "Gagal menghapus foto",
+              err instanceof ApiError ? err.message : "Terjadi kesalahan.",
+            );
+          } finally {
+            setUploadingAvatar(false);
+          }
+        },
+      },
+    ]);
+  };
+
   const roleLabel =
     user?.role === "admin"
       ? "Koordinator Laboratorium"
@@ -105,7 +166,11 @@ export default function ProfileScreen() {
       <Panel style={styles.profileCard}>
         <View style={styles.cover} />
         <View style={styles.profileInfo}>
-          <Avatar initials={getInitials(user?.name || "LA")} large />
+          <Avatar
+            initials={getInitials(user?.name || "LA")}
+            avatarUrl={user?.avatarUrl}
+            large
+          />
           <View style={styles.activeBadge}>
             <View style={styles.activeDot} />
             <Text style={styles.activeText}>{statusLabel}</Text>
@@ -119,6 +184,24 @@ export default function ProfileScreen() {
               Bergabung {formatIsoDate(user.createdAt)}
             </Text>
           ) : null}
+          <View style={styles.avatarActions}>
+            <AppButton
+              compact
+              variant="outline"
+              title={uploadingAvatar ? "Memproses..." : "Ubah foto profil"}
+              disabled={uploadingAvatar}
+              onPress={handlePickAvatar}
+            />
+            {user?.avatarUrl ? (
+              <AppButton
+                compact
+                variant="danger"
+                title="Hapus foto"
+                disabled={uploadingAvatar}
+                onPress={handleRemoveAvatar}
+              />
+            ) : null}
+          </View>
         </View>
         <ProfileDetail label="NIM" value={user?.nim || "—"} />
         <ProfileDetail label="Email" value={user?.email || "—"} />
@@ -219,6 +302,7 @@ const styles = StyleSheet.create({
   name: { marginTop: 10, color: colors.ink, fontSize: 17, fontWeight: "800" },
   role: { marginTop: 4, color: colors.muted, fontSize: 12 },
   memberSince: { marginTop: 8, color: colors.softMuted, fontSize: 10 },
+  avatarActions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 },
   detailRow: {
     paddingHorizontal: 17,
     paddingVertical: 11,

@@ -1,5 +1,5 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
@@ -27,7 +27,7 @@ import { showAlert } from '@/utils/alert';
 export default function SwapScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ assignmentId?: string; kind?: string }>();
-  const { user, selectedSchedule, bumpDataVersion } = useLabAssist();
+  const { user, selectedSchedule, dataVersion, bumpDataVersion } = useLabAssist();
 
   const initialKey = useMemo(() => {
     if (params.assignmentId && params.kind) {
@@ -53,10 +53,10 @@ export default function SwapScreen() {
   const [decidingId, setDecidingId] = useState<string | null>(null);
 
   const loadData = useCallback(
-    async (isRefresh = false) => {
+    async (isRefresh = false, silent = false) => {
       if (isRefresh) {
         setRefreshing(true);
-      } else {
+      } else if (!silent) {
         setLoading(true);
       }
       try {
@@ -69,7 +69,9 @@ export default function SwapScreen() {
         setAssistants(assistantList.filter((item) => item.id !== user?.id));
         setSwaps(swapList);
       } catch (err) {
-        setError(err instanceof ApiError ? err.message : 'Gagal memuat data tukar jadwal.');
+        if (!silent) {
+          setError(err instanceof ApiError ? err.message : 'Gagal memuat data tukar jadwal.');
+        }
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -84,6 +86,14 @@ export default function SwapScreen() {
       void loadData(false);
     }, [loadData, user]),
   );
+
+  useEffect(() => {
+    if (!user || dataVersion === 0) return;
+    const timer = setTimeout(() => {
+      void loadData(false, true);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [dataVersion, loadData, user]);
 
   const eligibleSchedules = useMemo(
     () =>

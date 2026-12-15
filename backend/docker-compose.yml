@@ -1,6 +1,24 @@
 name: labassist
 
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: labassist-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-labassist}
+      POSTGRES_USER: ${POSTGRES_USER:-labassist}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Isi POSTGRES_PASSWORD di file .env}
+      TZ: Asia/Jakarta
+    volumes:
+      - labassist_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-labassist} -d $${POSTGRES_DB:-labassist}"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
   backend:
     build:
       context: .
@@ -19,6 +37,9 @@ services:
       - "2045:2045"
     volumes:
       - labassist_uploads:/app/private_uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:2045/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 30s
@@ -28,3 +49,4 @@ services:
 
 volumes:
   labassist_uploads:
+  labassist_pgdata:

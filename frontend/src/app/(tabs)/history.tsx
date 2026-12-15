@@ -1,5 +1,5 @@
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -47,7 +47,7 @@ const MONTH_OPTIONS = [
 ];
 
 export default function HistoryScreen() {
-  const { user } = useLabAssist();
+  const { user, dataVersion } = useLabAssist();
   const currentYear = new Date().getFullYear();
   const yearOptions = [
     'Semua',
@@ -67,13 +67,15 @@ export default function HistoryScreen() {
   const [filterPicker, setFilterPicker] = useState<'month' | 'year' | null>(null);
 
   const loadHistory = useCallback(
-    async (isRefresh = false) => {
+    async (isRefresh = false, silent = false) => {
       if (isRefresh) {
         setRefreshing(true);
-      } else {
+      } else if (!silent) {
         setLoading(true);
       }
-      setError('');
+      if (!silent) {
+        setError('');
+      }
       try {
         const kindParam: BackendScheduleKind | undefined =
           kind === 'Piket' ? 'picket' : kind === 'Mengajar' ? 'teaching' : undefined;
@@ -87,7 +89,9 @@ export default function HistoryScreen() {
         });
         setRecords(data);
       } catch (err) {
-        setError(err instanceof ApiError ? err.message : 'Gagal memuat riwayat absensi.');
+        if (!silent) {
+          setError(err instanceof ApiError ? err.message : 'Gagal memuat riwayat absensi.');
+        }
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -102,6 +106,14 @@ export default function HistoryScreen() {
       void loadHistory(false);
     }, [loadHistory, user]),
   );
+
+  useEffect(() => {
+    if (!user || dataVersion === 0) return;
+    const timer = setTimeout(() => {
+      void loadHistory(false, true);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [dataVersion, loadHistory, user]);
 
   return (
     <>
