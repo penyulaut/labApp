@@ -36,6 +36,27 @@ export const updateAssistantSchema = z.object({
   password: z.string().min(8).max(72).optional(),
 }).strict();
 
+const scheduleBaseFields = {
+  kind: z.enum(['picket', 'teaching']),
+  date: dateSchema,
+  roomName: z.string().trim().min(2).max(120),
+  assistantIds: z.array(idSchema).min(1).max(30),
+};
+
+export const schedulePayloadSchema = z.discriminatedUnion('kind', [
+  z.object({ ...scheduleBaseFields, kind: z.literal('picket') }),
+  z.object({
+    ...scheduleBaseFields,
+    kind: z.literal('teaching'),
+    courseName: z.string().trim().min(2).max(180),
+    className: z.string().trim().min(1).max(80),
+    startTime: timeSchema,
+    endTime: timeSchema,
+    lecturerName: z.string().trim().min(2).max(150),
+    semester: z.string().trim().min(2).max(80),
+  }),
+]);
+
 const closingChecklistSchema = z.preprocess((value) => {
   if (typeof value !== 'string') return value;
   try {

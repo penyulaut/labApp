@@ -10,7 +10,8 @@ import { createOpaqueToken, hashToken, signAccessToken } from './security.js';
 import { readPrivatePhoto, removePrivatePhoto, savePhoto } from './storage.js';
 import {
   createAssistantSchema, dateSchema, idSchema, picketCheckOutSchema, registerSchema,
-  teachingCheckOutSchema, timeSchema, updateAssistantSchema, validateBody, validateScheduleTime,
+  schedulePayloadSchema, teachingCheckOutSchema, timeSchema, updateAssistantSchema,
+  validateBody, validateScheduleTime,
 } from './validation.js';
 
 export const apiRouter = Router();
@@ -65,6 +66,7 @@ function mapSchedule(row) {
     lecturer: row.lecturer_name,
     semester: row.semester,
     people: row.people || '',
+    assistantIds: (row.assistant_ids || []).map(Number),
     status: row.assignment_status,
     sessionStatus: row.session_status,
     arrivalStatus: row.arrival_status,
@@ -143,6 +145,7 @@ async function makeScheduleQuery(userId, admin, type, filters) {
       TO_CHAR(s.start_time, 'HH24:MI') AS start_time, TO_CHAR(s.end_time, 'HH24:MI') AS end_time,
       s.room_name,
       STRING_AGG(DISTINCT members.name, ', ' ORDER BY members.name) AS people,
+      ${admin ? "ARRAY_AGG(DISTINCT members.id) FILTER (WHERE members.role = 'aslab' AND members.status = 'active')" : 'ARRAY[]::bigint[]'} AS assistant_ids,
       mine.status AS assignment_status, a.session_status, a.arrival_status
     FROM ${tableName} s
     ${assignmentJoin}
@@ -408,25 +411,7 @@ apiRouter.get('/schedules', asyncRoute(async (req, res) => {
 }));
 
 apiRouter.post('/schedules', requireAdmin, asyncRoute(async (req, res) => {
-  const base = {
-    kind: z.enum(['picket', 'teaching']),
-    date: dateSchema,
-    roomName: z.string().trim().min(2).max(120),
-    assistantIds: z.array(idSchema).min(1).max(30),
-  };
-  const raw = validateBody(z.discriminatedUnion('kind', [
-    z.object({ ...base, kind: z.literal('picket') }),
-    z.object({
-      ...base,
-      kind: z.literal('teaching'),
-      courseName: z.string().trim().min(2).max(180),
-      className: z.string().trim().min(1).max(80),
-      startTime: timeSchema,
-      endTime: timeSchema,
-      lecturerName: z.string().trim().min(2).max(150),
-      semester: z.string().trim().min(2).max(80),
-    }),
-  ]), req.body);
+  const raw = validateBody(schedulePayloadSchema, req.body);
   if (new Set(raw.assistantIds).size !== raw.assistantIds.length) {
     throw new HttpError(400, 'Asisten tidak boleh dipilih lebih dari sekali.', 'DUPLICATE_ASSISTANT');
   }
@@ -462,6 +447,117 @@ apiRouter.post('/schedules', requireAdmin, asyncRoute(async (req, res) => {
     return result.insertId;
   });
   json(res, { id: String(id), message: 'Jadwal berhasil dibuat.' }, 201);
+}));
+
+apiRouter.patch('/schedules/:kind/:id', requireAdmin, asyncRoute(async (req, res) => {
+  const kind = z.enum(['picket', 'teaching']).parse(req.params.kind);
+  const id = idSchema.parse(req.params.id);
+  const input = validateBody(schedulePayloadSchema, req.body);
+  if (input.kind !== kind) {
+    throw new HttpError(400, 'Jenis jadwal tidak sesuai dengan data yang dikirim.', 'SCHEDULE_KIND_MISMATCH');
+  }
+  if (new Set(input.assistantIds).size !== input.assistantIds.length) {
+    throw new HttpError(400, 'Asisten tidak boleh dipilih lebih dari sekali.', 'DUPLICATE_ASSISTANT');
+  }
+  if (kind === 'teaching') validateScheduleTime(input.startTime, input.endTime);
+
+  await inTransaction(async (connection) => {
+    const tables = scheduleTypeMap[kind];
+    const [existing] = await connection.execute(
+      `SELECT id FROM ${tables.schedules} WHERE id = ? AND deleted_at IS NULL FOR UPDATE`,
+      [id],
+    );
+    if (!existing[0]) throw new HttpError(404, 'Jadwal tidak ditemukan.', 'SCHEDULE_NOT_FOUND');
+
+    const [attendance] = await connection.execute(
+      `SELECT id FROM ${tables.attendance} WHERE ${tables.scheduleId} = ? LIMIT 1`,
+      [id],
+    );
+    if (attendance[0]) {
+      throw new HttpError(409, 'Jadwal yang sudah memiliki riwayat absensi tidak dapat diubah.', 'SCHEDULE_HAS_ATTENDANCE');
+    }
+
+    const placeholders = input.assistantIds.map(() => '?').join(',');
+    const [users] = await connection.execute(
+      `SELECT id FROM users WHERE id IN (${placeholders}) AND role = 'aslab' AND status = 'active' AND deleted_at IS NULL`,
+      input.assistantIds,
+    );
+    if (users.length !== input.assistantIds.length) {
+      throw new HttpError(400, 'Satu atau lebih asisten tidak aktif.', 'INVALID_ASSISTANT');
+    }
+
+    if (kind === 'picket') {
+      await connection.execute(
+        `UPDATE picket_schedules SET schedule_date = ?, room_name = ? WHERE id = ?`,
+        [input.date, input.roomName, id],
+      );
+    } else {
+      await connection.execute(
+        `UPDATE teaching_schedules
+         SET course_name = ?, class_name = ?, room_name = ?, lecturer_name = ?,
+           schedule_date = ?, start_time = ?, end_time = ?, semester = ?
+         WHERE id = ?`,
+        [
+          input.courseName,
+          input.className,
+          input.roomName,
+          input.lecturerName,
+          input.date,
+          input.startTime,
+          input.endTime,
+          input.semester,
+          id,
+        ],
+      );
+    }
+
+    const [currentAssignments] = await connection.execute(
+      `SELECT id, user_id FROM ${tables.assignments} WHERE ${tables.scheduleId} = ?`,
+      [id],
+    );
+    const selectedIds = new Set(input.assistantIds.map(String));
+    const removedAssignmentIds = currentAssignments
+      .filter((assignment) => !selectedIds.has(String(assignment.user_id)))
+      .map((assignment) => assignment.id);
+    if (removedAssignmentIds.length) {
+      const removedPlaceholders = removedAssignmentIds.map(() => '?').join(',');
+      const [pendingReferences] = await connection.execute(
+        `SELECT id FROM leave_requests
+         WHERE schedule_type = ? AND assignment_id IN (${removedPlaceholders}) AND status = 'pending'
+         UNION ALL
+         SELECT id FROM shift_swaps
+         WHERE schedule_type = ? AND status IN ('pending_substitute', 'pending_admin')
+           AND (requester_assignment_id IN (${removedPlaceholders}) OR substitute_assignment_id IN (${removedPlaceholders}))
+         LIMIT 1`,
+        [
+          kind,
+          ...removedAssignmentIds,
+          kind,
+          ...removedAssignmentIds,
+          ...removedAssignmentIds,
+        ],
+      );
+      if (pendingReferences[0]) {
+        throw new HttpError(
+          409,
+          'Asisten yang dihapus masih memiliki permintaan izin atau tukar jadwal yang menunggu keputusan.',
+          'SCHEDULE_HAS_PENDING_REQUESTS',
+        );
+      }
+      await connection.execute(
+        `DELETE FROM ${tables.assignments} WHERE id IN (${removedPlaceholders})`,
+        removedAssignmentIds,
+      );
+    }
+    for (const assistantId of input.assistantIds) {
+      await connection.execute(
+        `INSERT INTO ${tables.assignments} (${tables.scheduleId}, user_id) VALUES (?, ?)
+         ON CONFLICT (${tables.scheduleId}, user_id) DO NOTHING`,
+        [id, assistantId],
+      );
+    }
+  });
+  json(res, { id: String(id), message: 'Jadwal berhasil diperbarui.' });
 }));
 
 apiRouter.delete('/schedules/:kind/:id', requireAdmin, asyncRoute(async (req, res) => {
