@@ -39,6 +39,17 @@ export function getScheduleDateBadge(date: string): { day: string; month: string
   };
 }
 
+export function sortSchedulesByCompletion<
+  T extends { date: string; startTime: string; status: string; sessionStatus: string | null },
+>(schedules: T[]): T[] {
+  return [...schedules].sort((a, b) => {
+    const aCompleted = a.status === 'completed' || a.sessionStatus === 'completed';
+    const bCompleted = b.status === 'completed' || b.sessionStatus === 'completed';
+    if (aCompleted !== bCompleted) return aCompleted ? 1 : -1;
+    return `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`);
+  });
+}
+
 export const picketCheckOutChecklist = [
   { id: 'acAndProjectorOff', label: 'AC dan proyektor sudah mati' },
   { id: 'whiteboardClean', label: 'Papan tulis sudah bersih' },

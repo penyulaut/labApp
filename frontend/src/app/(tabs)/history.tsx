@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -50,10 +50,12 @@ const MONTH_OPTIONS = [
 export default function HistoryScreen() {
   const { user, accessToken } = useLabAssist();
   const currentYear = new Date().getFullYear();
-  const yearOptions = useMemo(
-    () => ['Semua', String(currentYear), String(currentYear - 1)],
-    [currentYear],
-  );
+  const yearOptions = [
+    'Semua',
+    ...Array.from({ length: Math.max(0, currentYear - 1999) }, (_value, index) =>
+      String(currentYear - index),
+    ),
+  ];
 
   const [kind, setKind] = useState('Semua');
   const [month, setMonth] = useState('Semua');
@@ -63,6 +65,7 @@ export default function HistoryScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [selectedRecord, setSelectedRecord] = useState<AttendanceRecord | null>(null);
+  const [filterPicker, setFilterPicker] = useState<'month' | 'year' | null>(null);
 
   const loadHistory = useCallback(
     async (isRefresh = false) => {
@@ -113,13 +116,21 @@ export default function HistoryScreen() {
           subtitle="Pantau kehadiran dan aktivitas laboratoriummu."
         />
         <Panel style={styles.filterPanel}>
-          <ChoiceChips
-            label="Bulan"
-            options={MONTH_OPTIONS}
-            selected={month}
-            onSelect={setMonth}
-          />
-          <ChoiceChips label="Tahun" options={yearOptions} selected={year} onSelect={setYear} />
+          <View style={styles.filterSelectorRow}>
+            <FilterButton label="Bulan" value={month} onPress={() => setFilterPicker('month')} />
+            <FilterButton label="Tahun" value={year} onPress={() => setFilterPicker('year')} />
+            {month !== 'Semua' || year !== 'Semua' ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setMonth('Semua');
+                  setYear('Semua');
+                }}
+                style={styles.clearFilters}>
+                <Text style={styles.clearFiltersText}>Reset</Text>
+              </Pressable>
+            ) : null}
+          </View>
           <ChoiceChips
             label="Aktivitas"
             options={['Semua', 'Piket', 'Mengajar']}
@@ -243,7 +254,68 @@ export default function HistoryScreen() {
           </View>
         </View>
       </Modal>
+
+      <Modal
+        visible={filterPicker !== null}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setFilterPicker(null)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.filterModalCard}>
+            <Text style={styles.modalTitle}>
+              {filterPicker === 'month' ? 'Pilih bulan' : 'Pilih tahun'}
+            </Text>
+            <ScrollView
+              style={styles.filterOptionsScroll}
+              contentContainerStyle={styles.filterOptions}
+              showsVerticalScrollIndicator={false}>
+              {(filterPicker === 'month' ? MONTH_OPTIONS : yearOptions).map((option) => {
+                const selected = filterPicker === 'month' ? month === option : year === option;
+                return (
+                  <Pressable
+                    key={option}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    onPress={() => {
+                      if (filterPicker === 'month') setMonth(option);
+                      else setYear(option);
+                      setFilterPicker(null);
+                    }}
+                    style={[styles.filterOption, selected && styles.filterOptionSelected]}>
+                    <Text style={[styles.filterOptionText, selected && styles.filterOptionTextSelected]}>
+                      {option}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+            <AppButton
+              title="Tutup"
+              variant="outline"
+              onPress={() => setFilterPicker(null)}
+            />
+          </View>
+        </View>
+      </Modal>
     </>
+  );
+}
+
+function FilterButton({
+  label,
+  value,
+  onPress,
+}: {
+  label: string;
+  value: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable accessibilityRole="button" onPress={onPress} style={styles.filterButton}>
+      <Text style={styles.filterButtonLabel}>{label}</Text>
+      <Text style={styles.filterButtonValue}>{value}</Text>
+      <Text style={styles.filterButtonArrow}>⌄</Text>
+    </Pressable>
   );
 }
 
@@ -290,7 +362,14 @@ function ActivityCard({
 }
 
 const styles = StyleSheet.create({
-  filterPanel: { gap: 15 },
+  filterPanel: { gap: 12 },
+  filterSelectorRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  filterButton: { flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, borderWidth: 1, borderColor: colors.line, borderRadius: 10, backgroundColor: '#FFFFFF' },
+  filterButtonLabel: { color: colors.softMuted, fontSize: 10 },
+  filterButtonValue: { flex: 1, color: colors.ink, fontSize: 11, fontWeight: '700' },
+  filterButtonArrow: { color: colors.muted, fontSize: 14 },
+  clearFilters: { paddingHorizontal: 4, paddingVertical: 8 },
+  clearFiltersText: { color: colors.greenDark, fontSize: 11, fontWeight: '700' },
   errorPanel: { gap: 10, borderColor: '#F0DCD9', backgroundColor: colors.redSoft },
   errorText: { color: colors.red, fontSize: 12 },
   loader: { paddingVertical: 28 },
@@ -313,6 +392,13 @@ const styles = StyleSheet.create({
   emptyText: { color: colors.muted, fontSize: 11, textAlign: 'center' },
   modalBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(23, 36, 59, 0.45)' },
   modalCard: { maxHeight: '88%', borderTopLeftRadius: 20, borderTopRightRadius: 20, backgroundColor: colors.surface, padding: 18 },
+  filterModalCard: { width: '100%', maxWidth: 420, alignSelf: 'center', gap: 16, padding: 18, borderRadius: 18, backgroundColor: colors.surface },
+  filterOptionsScroll: { maxHeight: 330 },
+  filterOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  filterOption: { minWidth: '22%', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10, paddingVertical: 10, borderWidth: 1, borderColor: colors.line, borderRadius: 9, backgroundColor: '#FFFFFF' },
+  filterOptionSelected: { borderColor: '#B7DFD1', backgroundColor: colors.greenSoft },
+  filterOptionText: { color: colors.muted, fontSize: 11, fontWeight: '600' },
+  filterOptionTextSelected: { color: colors.greenDark },
   modalContent: { gap: 12, paddingBottom: 14 },
   modalEyebrow: { color: colors.greenDark, fontSize: 10, fontWeight: '800', letterSpacing: 0.8 },
   modalTitle: { color: colors.ink, fontSize: 18, fontWeight: '800' },
