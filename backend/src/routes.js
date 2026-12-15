@@ -305,12 +305,23 @@ apiRouter.patch('/me/password', asyncRoute(async (req, res) => {
 }));
 
 apiRouter.get('/dashboard', asyncRoute(async (req, res) => {
-  const [picket, teaching, announcements] = await Promise.all([
+  const [picket, teaching, announcements, picketRosterRows] = await Promise.all([
     makeScheduleQuery(req.user.id, req.user.role === 'admin', 'picket', { startDate: '2000-01-01', endDate: '2099-12-31' }),
     makeScheduleQuery(req.user.id, req.user.role === 'admin', 'teaching', { startDate: '2000-01-01', endDate: '2099-12-31' }),
     query(`SELECT a.id, a.title, a.content, a.created_at, u.name AS author_name, u.role AS author_role
       FROM announcements a JOIN users u ON u.id = a.created_by
       WHERE a.is_active = TRUE ORDER BY a.created_at DESC LIMIT 10`),
+    query(`SELECT s.id, s.room_name,
+        TO_CHAR(s.start_time, 'HH24:MI') AS start_time,
+        TO_CHAR(s.end_time, 'HH24:MI') AS end_time,
+        STRING_AGG(DISTINCT u.name, ', ' ORDER BY u.name) AS people
+      FROM picket_schedules s
+      JOIN picket_schedule_assignments a ON a.picket_schedule_id = s.id
+      JOIN users u ON u.id = a.user_id AND u.deleted_at IS NULL
+      WHERE s.schedule_date = CURRENT_DATE AND s.deleted_at IS NULL
+        AND a.status <> 'excused'
+      GROUP BY s.id, s.room_name, s.start_time, s.end_time
+      ORDER BY s.start_time, s.room_name`),
   ]);
   const todayRows = await query(`SELECT CURRENT_DATE::text AS today`);
   const today = todayRows[0].today;
@@ -350,6 +361,13 @@ apiRouter.get('/dashboard', asyncRoute(async (req, res) => {
   json(res, {
     today,
     schedules: currentSchedules,
+    picketRoster: picketRosterRows.map((item) => ({
+      id: String(item.id),
+      location: item.room_name,
+      startTime: item.start_time,
+      endTime: item.end_time,
+      people: item.people,
+    })),
     stats: {
       picketHours: Math.round(Number(hoursRows[0].minutes) / 60 * 10) / 10,
       teachingSessions: Number(attendanceRows[0].teaching_sessions || 0),
