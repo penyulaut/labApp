@@ -1,0 +1,14 @@
+node_modules
+.expo
+dist
+.env
+.env.*
+!.env.example
+android
+ios
+.git
+*.log
+Dockerfile
+docker-compose.yml
+.dockerignore
+nginx.conf

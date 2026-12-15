@@ -1,4 +1,4 @@
-import { API_BASE_URL } from './config';
+import { API_BASE_URL, resolveMediaUrl } from './config';
 import { clearStoredTokens, getStoredTokens, saveStoredTokens } from './storage';
 import type { AuthSession } from './types';
 
@@ -196,4 +196,49 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   return (payload?.data as T) ?? (undefined as T);
+}
+
+export async function apiFetchBlob(path: string): Promise<Blob> {
+  const url = resolveMediaUrl(path);
+
+  const execute = (tokenOverride?: string | null) => {
+    const headers: Record<string, string> = {};
+    const token = tokenOverride !== undefined ? tokenOverride : accessTokenMemory;
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    return fetch(url, { method: 'GET', headers });
+  };
+
+  let response: Response;
+  try {
+    response = await execute();
+  } catch {
+    throw new ApiError(
+      0,
+      'NETWORK_ERROR',
+      'Tidak dapat memuat media dari server. Periksa koneksi internet Anda.',
+    );
+  }
+
+  if (response.status === 401 && refreshTokenMemory) {
+    const freshToken = await refreshAccessToken();
+    if (freshToken) {
+      response = await execute(freshToken);
+    }
+  }
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      await clearAuthTokens();
+      unauthorizedHandler?.();
+    }
+    throw new ApiError(
+      response.status,
+      'MEDIA_LOAD_FAILED',
+      `Gagal memuat foto (${response.status}).`,
+    );
+  }
+
+  return response.blob();
 }

@@ -1,5 +1,7 @@
 import { PropsWithChildren, ReactNode } from "react";
 import {
+  Image,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -14,7 +16,6 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { colors } from "@/constants/labassist";
-import { Image } from "react-native";
 
 export function Page({
   children,
@@ -318,7 +319,15 @@ export function Divider() {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.canvas },
-  page: { paddingHorizontal: 18, paddingTop: 10, paddingBottom: 34, gap: 16 },
+  page: {
+    width: "100%",
+    maxWidth: Platform.OS === "web" ? 540 : undefined,
+    alignSelf: "center",
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: Platform.OS === "web" ? 96 : 34,
+    gap: 16,
+  },
   brandHeader: {
     minHeight: 47,
     flexDirection: "row",

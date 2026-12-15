@@ -1,6 +1,6 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, Image, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
 import { leaveApi, scheduleApi } from '@/api/endpoints';
@@ -24,6 +24,7 @@ import {
 import { colors } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
 import { formatScheduleDate } from '@/domain/labassist';
+import { showAlert } from '@/utils/alert';
 
 export default function LeaveScreen() {
   const router = useRouter();
@@ -108,7 +109,7 @@ export default function LeaveScreen() {
       setReason('');
       bumpDataVersion();
       await loadData(true);
-      Alert.alert(
+      showAlert(
         'Pengajuan terkirim',
         `${leaveType} · ${selectedSchedule.title} berhasil dikirim dan menunggu persetujuan koordinator.`,
       );

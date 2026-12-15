@@ -1,123 +1,131 @@
 import {
-  Tabs,
   TabList,
-  TabTrigger,
   TabSlot,
-  TabTriggerSlotProps,
-  TabListProps,
-} from "expo-router/ui";
-import { SymbolView } from "expo-symbols";
-import type { ComponentProps } from "react";
-import { Pressable, useColorScheme, View, StyleSheet } from "react-native";
+  TabTrigger,
+  Tabs,
+  type TabListProps,
+  type TabTriggerSlotProps,
+} from 'expo-router/ui';
+import type { ComponentProps } from 'react';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { Colors, MaxContentWidth, Spacing } from "@/constants/theme";
-
-import { ExternalLink } from "./external-link";
-import { ThemedText } from "./themed-text";
-import { ThemedView } from "./themed-view";
+import { colors } from '@/constants/labassist';
 
 export default function AppTabs() {
   return (
     <Tabs>
-      <TabSlot style={{ height: "100%" }} />
+      <TabSlot style={styles.slot} />
       <TabList asChild>
-        <CustomTabList>
-          <TabTrigger name="home" href="/" asChild>
-            <TabButton>Home</TabButton>
+        <WebTabList>
+          <TabTrigger name="index" href="/" asChild>
+            <TabButton glyph="⌂">Beranda</TabButton>
           </TabTrigger>
-          <TabTrigger name="explore" href="/schedule" asChild>
-            <TabButton>Explore</TabButton>
+          <TabTrigger name="schedule" href="/schedule" asChild>
+            <TabButton glyph="◫">Jadwal</TabButton>
           </TabTrigger>
-        </CustomTabList>
+          <TabTrigger name="history" href="/history" asChild>
+            <TabButton glyph="◷">Riwayat</TabButton>
+          </TabTrigger>
+          <TabTrigger name="profile" href="/profile" asChild>
+            <TabButton glyph="◉">Profil</TabButton>
+          </TabTrigger>
+        </WebTabList>
       </TabList>
     </Tabs>
   );
 }
 
-type TabButtonProps = Omit<TabTriggerSlotProps, "ref"> &
-  Pick<ComponentProps<typeof Pressable>, "ref">;
+type TabButtonProps = Omit<TabTriggerSlotProps, 'ref'> &
+  Pick<ComponentProps<typeof Pressable>, 'ref'> & {
+    glyph: string;
+  };
 
-export function TabButton({ children, isFocused, ...props }: TabButtonProps) {
+function TabButton({ children, isFocused, glyph, ...props }: TabButtonProps) {
   return (
-    <Pressable {...props} style={({ pressed }) => pressed && styles.pressed}>
-      <ThemedView
-        type={isFocused ? "backgroundSelected" : "backgroundElement"}
-        style={styles.tabButtonView}
-      >
-        <ThemedText
-          type="small"
-          themeColor={isFocused ? "text" : "textSecondary"}
-        >
-          {children}
-        </ThemedText>
-      </ThemedView>
+    <Pressable
+      {...props}
+      accessibilityRole="tab"
+      accessibilityState={{ selected: Boolean(isFocused) }}
+      style={({ pressed }) => [styles.tabItem, pressed && styles.tabPressed]}>
+      <View style={[styles.indicator, isFocused && styles.indicatorActive]} />
+      <Text style={[styles.tabGlyph, isFocused && styles.tabGlyphActive]}>{glyph}</Text>
+      <Text style={[styles.tabLabel, isFocused && styles.tabLabelActive]}>{children}</Text>
     </Pressable>
   );
 }
 
-export function CustomTabList(props: TabListProps) {
-  const scheme = useColorScheme();
-  const colors = Colors[scheme === "dark" ? "dark" : "light"];
+function WebTabList(props: TabListProps) {
+  const safeBottomStyle =
+    Platform.OS === 'web'
+      ? ({ paddingBottom: 'max(8px, env(safe-area-inset-bottom))' } as unknown as object)
+      : undefined;
 
   return (
-    <View {...props} style={styles.tabListContainer}>
-      <ThemedView type="backgroundElement" style={styles.innerContainer}>
-        <ThemedText type="smallBold" style={styles.brandText}>
-          Expo Starter
-        </ThemedText>
-
-        {props.children}
-
-        <ExternalLink href="https://docs.expo.dev" asChild>
-          <Pressable style={styles.externalPressable}>
-            <ThemedText type="link">Docs</ThemedText>
-            <SymbolView
-              tintColor={colors.text}
-              name={{ ios: "arrow.up.right.square", web: "link" }}
-              size={12}
-            />
-          </Pressable>
-        </ExternalLink>
-      </ThemedView>
+    <View {...props} style={[styles.barWrapper, safeBottomStyle]}>
+      <View style={styles.barInner}>{props.children}</View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  tabListContainer: {
-    position: "absolute",
-    width: "100%",
-    padding: Spacing.three,
-    justifyContent: "center",
-    alignItems: "center",
-    flexDirection: "row",
+  slot: {
+    flex: 1,
   },
-  innerContainer: {
-    paddingVertical: Spacing.two,
-    paddingHorizontal: Spacing.five,
-    borderRadius: Spacing.five,
-    flexDirection: "row",
-    alignItems: "center",
-    flexGrow: 1,
-    gap: Spacing.two,
-    maxWidth: MaxContentWidth,
+  barWrapper: {
+    position: 'fixed' as unknown as 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 50,
+    alignItems: 'center',
+    borderTopWidth: 1,
+    borderTopColor: colors.line,
+    backgroundColor: 'rgba(255, 255, 255, 0.96)',
+    paddingTop: 6,
+    paddingBottom: 8,
   },
-  brandText: {
-    marginRight: "auto",
+  barInner: {
+    width: '100%',
+    maxWidth: 540,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
   },
-  pressed: {
-    opacity: 0.7,
+  tabItem: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    paddingVertical: 4,
   },
-  tabButtonView: {
-    paddingVertical: Spacing.one,
-    paddingHorizontal: Spacing.three,
-    borderRadius: Spacing.three,
+  tabPressed: {
+    opacity: 0.72,
   },
-  externalPressable: {
-    flexDirection: "row",
-    justifyContent: "center",
-    alignItems: "center",
-    gap: Spacing.one,
-    marginLeft: Spacing.three,
+  indicator: {
+    width: 22,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: 'transparent',
+    marginBottom: 2,
+  },
+  indicatorActive: {
+    backgroundColor: colors.green,
+  },
+  tabGlyph: {
+    color: colors.softMuted,
+    fontSize: 16,
+    lineHeight: 18,
+  },
+  tabGlyphActive: {
+    color: colors.greenDark,
+  },
+  tabLabel: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  tabLabelActive: {
+    color: colors.greenDark,
+    fontWeight: '800',
   },
 });

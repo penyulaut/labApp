@@ -1,11 +1,12 @@
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text } from 'react-native';
+import { Pressable, StyleSheet, Text } from 'react-native';
 
 import { ApiError } from '@/api/client';
 import { authApi } from '@/api/endpoints';
 import { AppButton, Page, Panel, ScreenHeading, TextField } from '@/components/labassist-ui';
 import { colors } from '@/constants/labassist';
+import { showAlert } from '@/utils/alert';
 
 export default function ForgotPasswordScreen() {
   const router = useRouter();
@@ -29,7 +30,7 @@ export default function ForgotPasswordScreen() {
         setToken(result.resetToken);
       }
       setResetMode(true);
-      Alert.alert(
+      showAlert(
         'Permintaan dikirim',
         result.message || 'Jika email terdaftar, instruksi reset password telah dikirim.',
       );
@@ -53,7 +54,7 @@ export default function ForgotPasswordScreen() {
     setError('');
     try {
       const result = await authApi.resetPassword({ token: token.trim(), password: newPassword });
-      Alert.alert(
+      showAlert(
         'Password diperbarui',
         result.message || 'Silakan masuk menggunakan password baru Anda.',
         [{ text: 'Masuk', onPress: () => router.replace('/login') }],

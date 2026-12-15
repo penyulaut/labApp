@@ -1,6 +1,6 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, Alert, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
 import { announcementApi } from '@/api/endpoints';
@@ -15,6 +15,7 @@ import {
 } from '@/components/labassist-ui';
 import { colors } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
+import { showAlert } from '@/utils/alert';
 
 export default function AnnouncementsScreen() {
   const router = useRouter();
@@ -55,7 +56,7 @@ export default function AnnouncementsScreen() {
 
   const handleCreate = async () => {
     if (title.trim().length < 3 || content.trim().length < 5) {
-      Alert.alert('Data belum lengkap', 'Judul minimal 3 karakter dan isi minimal 5 karakter.');
+      showAlert('Data belum lengkap', 'Judul minimal 3 karakter dan isi minimal 5 karakter.');
       return;
     }
     setSubmitting(true);
@@ -67,14 +68,14 @@ export default function AnnouncementsScreen() {
       bumpDataVersion();
       await loadAnnouncements(true);
     } catch (err) {
-      Alert.alert('Gagal membuat pengumuman', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+      showAlert('Gagal membuat pengumuman', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleArchive = (id: string) => {
-    Alert.alert('Arsipkan pengumuman?', 'Pengumuman ini tidak akan tampil lagi di daftar aktif.', [
+    showAlert('Arsipkan pengumuman?', 'Pengumuman ini tidak akan tampil lagi di daftar aktif.', [
       { text: 'Batal', style: 'cancel' },
       {
         text: 'Arsipkan',
@@ -84,7 +85,7 @@ export default function AnnouncementsScreen() {
             bumpDataVersion();
             await loadAnnouncements(true);
           } catch (err) {
-            Alert.alert('Gagal mengarsipkan', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+            showAlert('Gagal mengarsipkan', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
           }
         },
       },
