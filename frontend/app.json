@@ -1,21 +1,23 @@
 {
   "expo": {
-    "name": "LabAssist",
+    "name": "LabInfor",
     "slug": "labassist",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/images/icon.png",
+    "icon": "./assets/images/logolab/logoaslabterang.png",
     "scheme": "labassist",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "icon": "./assets/images/logolab/logoaslabterang.png",
+      "bundleIdentifier": "com.penyulaut.labassist",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/images/android-icon-foreground.png",
-        "backgroundImage": "./assets/images/android-icon-background.png",
-        "monochromeImage": "./assets/images/android-icon-monochrome.png"
+        "backgroundColor": "#FFFFFF",
+        "foregroundImage": "./assets/images/logolab/logoaslabterang.png"
       },
       "predictiveBackGestureEnabled": false,
       "permissions": [
@@ -32,16 +34,16 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Izinkan LabAssist menggunakan kamera untuk foto presensi dan bukti.",
+          "cameraPermission": "Izinkan LabInfor menggunakan kamera untuk foto presensi dan bukti.",
           "recordAudioAndroid": false
         }
       ],
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#208AEF",
-          "image": "./assets/images/splash-icon.png",
-          "imageWidth": 76
+          "backgroundColor": "#FFFFFF",
+          "image": "./assets/images/logolab/logoaslabterang.png",
+          "imageWidth": 250
         }
       ],
       "expo-secure-store"
@@ -59,6 +61,12 @@
       "eas": {
         "projectId": "bcb6489c-be0d-4044-a3d9-f82ad0bbdfbd"
       }
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/bcb6489c-be0d-4044-a3d9-f82ad0bbdfbd"
     }
   }
 }

@@ -5,6 +5,7 @@ import app from '../src/app.js';
 import {
   createAssistantSchema,
   updateAssistantSchema,
+  schedulePayloadSchema,
   validateBody,
   validateScheduleTime,
   picketCheckOutSchema,
@@ -40,6 +41,36 @@ test('teaching schedules reject invalid time ranges', () => {
   assert.throws(() => validateScheduleTime('13:00', '13:00'));
   assert.throws(() => validateScheduleTime('15:00', '14:00'));
   assert.doesNotThrow(() => validateScheduleTime('13:00', '15:30'));
+});
+
+test('schedule payload validation accepts editable picket and teaching fields', () => {
+  const picket = validateBody(schedulePayloadSchema, {
+    kind: 'picket',
+    date: '2026-04-15',
+    roomName: '  Lab Komputer  ',
+    assistantIds: [1, 2],
+  });
+  assert.equal(picket.roomName, 'Lab Komputer');
+  assert.deepEqual(picket.assistantIds, [1, 2]);
+
+  assert.doesNotThrow(() => validateBody(schedulePayloadSchema, {
+    kind: 'teaching',
+    date: '2026-04-15',
+    roomName: 'Lab Komputer',
+    assistantIds: [1],
+    courseName: 'Praktikum Basis Data',
+    className: 'A',
+    startTime: '13:00',
+    endTime: '15:00',
+    lecturerName: 'Dosen Lab',
+    semester: 'Genap 2025/2026',
+  }));
+  assert.throws(() => validateBody(schedulePayloadSchema, {
+    kind: 'teaching',
+    date: '2026-04-15',
+    roomName: 'Lab Komputer',
+    assistantIds: [1],
+  }));
 });
 
 test('admin assistant account payloads normalize email and never accept a role override', () => {
