@@ -71,11 +71,12 @@ export default function DashboardScreen() {
   }, [dataVersion, loadDashboard, user]);
 
   const firstName = user?.name.trim().split(/\s+/)[0] || 'Asisten';
-  const stats = dashboard?.stats ?? {
-    picketHours: 0,
-    teachingSessions: 0,
-    lateCount: 0,
-    attendancePercent: 0,
+  const rawStats = dashboard?.stats;
+  const stats = {
+    picketHours: Number(rawStats?.picketHours ?? 0) || 0,
+    teachingSessions: Number(rawStats?.teachingSessions ?? 0) || 0,
+    lateCount: Number(rawStats?.lateCount ?? 0) || 0,
+    attendancePercent: Number(rawStats?.attendancePercent ?? 0) || 0,
   };
   const todaySchedules = sortSchedulesByCompletion(dashboard?.schedules ?? []);
   const picketRoster =
@@ -278,24 +279,47 @@ export default function DashboardScreen() {
         {utilities.length ? (
           <View style={styles.utilityList}>
             {utilities.map((item) => (
-              <Pressable
-                key={item.id}
-                accessibilityRole="link"
-                onPress={() => openUtilityUrl(item.url)}
-                style={({ pressed }) => [styles.utilityItem, pressed && styles.utilityPressed]}>
+              <View key={item.id} style={styles.utilityItem}>
                 <View style={styles.utilityCopy}>
                   <View style={styles.utilityTop}>
                     <View style={styles.utilityBadge}>
-                      <Text style={styles.utilityBadgeText}>{item.category || 'Form'}</Text>
+                      <Text style={styles.utilityBadgeText}>
+                        {item.formKind === 'technical_issue'
+                          ? 'Kendala Lab'
+                          : item.formKind === 'equipment_loan'
+                            ? 'Alat Lab'
+                            : item.category || 'Form'}
+                      </Text>
                     </View>
                     <Text style={styles.utilityTitle}>{item.title}</Text>
                   </View>
                   {item.description ? (
                     <Text style={styles.utilityDesc}>{item.description}</Text>
                   ) : null}
+                  <View style={styles.utilityButtonsRow}>
+                    {item.url ? (
+                      <Pressable
+                        accessibilityRole="link"
+                        onPress={() => openUtilityUrl(item.url)}
+                        style={({ pressed }) => [styles.utilityActionChip, pressed && styles.utilityPressed]}>
+                        <Text style={styles.utilityActionChipText}>Buka Form ↗</Text>
+                      </Pressable>
+                    ) : null}
+                    {item.responseUrl ? (
+                      <Pressable
+                        accessibilityRole="link"
+                        onPress={() => openUtilityUrl(item.responseUrl!)}
+                        style={({ pressed }) => [
+                          styles.utilityActionChip,
+                          styles.utilityResponseChip,
+                          pressed && styles.utilityPressed,
+                        ]}>
+                        <Text style={styles.utilityResponseChipText}>Lihat Response ↗</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
                 </View>
-                <Text style={styles.utilityArrow}>↗</Text>
-              </Pressable>
+              </View>
             ))}
           </View>
         ) : (
@@ -415,6 +439,20 @@ const styles = StyleSheet.create({
   utilityBadgeText: { color: colors.greenDark, fontSize: 9, fontWeight: '800' },
   utilityTitle: { color: colors.ink, fontSize: 13, fontWeight: '700' },
   utilityDesc: { color: colors.muted, fontSize: 11, lineHeight: 16 },
-  utilityArrow: { color: colors.greenDark, fontSize: 16, fontWeight: '700', paddingHorizontal: 4 },
+  utilityButtonsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
+  utilityActionChip: {
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: '#CBE6D8',
+    backgroundColor: '#F1F8F5',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  utilityActionChipText: { color: colors.greenDark, fontSize: 11, fontWeight: '700' },
+  utilityResponseChip: {
+    borderColor: '#D6CCF7',
+    backgroundColor: colors.purpleSoft,
+  },
+  utilityResponseChipText: { color: colors.purple, fontSize: 11, fontWeight: '700' },
   quickActions: { flexDirection: 'row', gap: 10 },
 });

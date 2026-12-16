@@ -1,4 +1,4 @@
-const CACHE_NAME = 'labinfor-pwa-v1';
+const CACHE_NAME = 'labinfor-pwa-v2';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
@@ -12,6 +12,48 @@ self.addEventListener('activate', (event) => {
         Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))),
       )
       .then(() => self.clients.claim()),
+  );
+});
+
+self.addEventListener('push', (event) => {
+  if (!event.data) return;
+  let data = { title: 'LabInfor', body: 'Ada pembaruan baru.', url: '/', tag: 'labinfor' };
+  try {
+    data = { ...data, ...event.data.json() };
+  } catch {
+    data.body = event.data.text() || data.body;
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(data.title, {
+      body: data.body,
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      tag: data.tag || 'labinfor',
+      data: { url: data.url || '/' },
+    }),
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = event.notification?.data?.url || '/';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if ('focus' in client) {
+          client.focus();
+          if ('navigate' in client) {
+            void client.navigate(targetUrl);
+          }
+          return;
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
+    }),
   );
 });
 

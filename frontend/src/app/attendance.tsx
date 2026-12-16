@@ -13,9 +13,9 @@ import {
 } from 'react-native';
 
 import { ApiError } from '@/api/client';
-import { attendanceApi, authApi, scheduleApi } from '@/api/endpoints';
+import { attendanceApi, authApi, scheduleApi, utilityApi } from '@/api/endpoints';
 import { compressPhotoUnderLimit } from '@/api/photo';
-import type { ApiSchedule, BackendScheduleKind } from '@/api/types';
+import type { ApiSchedule, BackendScheduleKind, UtilityLink } from '@/api/types';
 import { AppButton, Page, Panel, ScreenHeading, TextField } from '@/components/labassist-ui';
 import { colors } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
@@ -55,8 +55,11 @@ export default function AttendanceScreen() {
   const cameraRef = useRef<CameraView>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [photoUri, setPhotoUri] = useState('');
+  const [cleanlinessPhotoUri, setCleanlinessPhotoUri] = useState('');
   const [capturing, setCapturing] = useState(false);
+  const [capturingCleanliness, setCapturingCleanliness] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [utilities, setUtilities] = useState<UtilityLink[]>([]);
 
   const [activityLog, setActivityLog] = useState('');
   const [meetingNumber, setMeetingNumber] = useState('');
@@ -71,7 +74,10 @@ export default function AttendanceScreen() {
     windowsAndDoorsLocked: false,
     roomSweptAndClean: false,
   });
+  const [hasTechnicalIssue, setHasTechnicalIssue] = useState(false);
   const [technicalIssues, setTechnicalIssues] = useState('');
+  const [hasEquipmentLoan, setHasEquipmentLoan] = useState(false);
+  const [equipmentLoanNotes, setEquipmentLoanNotes] = useState('');
   const [suggestions, setSuggestions] = useState('');
   const [error, setError] = useState('');
 
@@ -106,41 +112,75 @@ export default function AttendanceScreen() {
 
   const isCheckOut = !captureOnlyMode && schedule?.sessionStatus === 'in_progress';
   const isTeaching = schedule?.kind === 'teaching';
+  const isPicketSession = !captureOnlyMode && !isTeaching;
 
-  const processWebFile = async (file: File) => {
-    setCapturing(true);
+  useEffect(() => {
+    if (!isCheckOut || isTeaching) return;
+    let active = true;
+    utilityApi
+      .list()
+      .then((list) => {
+        if (active) setUtilities(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isCheckOut, isTeaching]);
+
+  const technicalIssueUtility = utilities.find(
+    (item) => item.formKind === 'technical_issue' && Boolean(item.url),
+  );
+  const equipmentLoanUtility = utilities.find(
+    (item) => item.formKind === 'equipment_loan' && Boolean(item.url),
+  );
+
+  const openFormUrl = (url: string) => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.open(url, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    void Linking.openURL(url);
+  };
+
+  const processWebFile = async (file: File, target: 'main' | 'cleanliness') => {
+    if (target === 'cleanliness') setCapturingCleanliness(true);
+    else setCapturing(true);
     setError('');
     const tempUrl = URL.createObjectURL(file);
     try {
       const compressedUri = await compressPhotoUnderLimit(tempUrl);
-      setPhotoUri(compressedUri);
+      if (target === 'cleanliness') setCleanlinessPhotoUri(compressedUri);
+      else setPhotoUri(compressedUri);
     } catch (captureError) {
       const message =
         captureError instanceof Error ? captureError.message : 'Foto gagal diproses. Coba lagi.';
       setError(message);
     } finally {
       URL.revokeObjectURL(tempUrl);
-      setCapturing(false);
+      if (target === 'cleanliness') setCapturingCleanliness(false);
+      else setCapturing(false);
     }
   };
 
-  const openWebCamera = () => {
+  const openWebCamera = (target: 'main' | 'cleanliness' = 'main') => {
     if (typeof document === 'undefined') return;
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/*';
-    input.setAttribute('capture', evidenceMode ? 'environment' : 'user');
+    input.setAttribute('capture', evidenceMode || target === 'cleanliness' ? 'environment' : 'user');
     input.onchange = () => {
       const file = input.files?.[0];
       if (file) {
-        void processWebFile(file);
+        void processWebFile(file, target);
       }
     };
     input.click();
   };
 
-  const capturePhoto = async () => {
-    setCapturing(true);
+  const capturePhoto = async (target: 'main' | 'cleanliness' = 'main') => {
+    if (target === 'cleanliness') setCapturingCleanliness(true);
+    else setCapturing(true);
     setError('');
     try {
       const picture = await cameraRef.current?.takePictureAsync({ quality: 0.9 });
@@ -149,19 +189,27 @@ export default function AttendanceScreen() {
         return;
       }
       const compressedUri = await compressPhotoUnderLimit(picture.uri, picture.width);
-      setPhotoUri(compressedUri);
+      if (target === 'cleanliness') setCleanlinessPhotoUri(compressedUri);
+      else setPhotoUri(compressedUri);
     } catch (captureError) {
       const message =
         captureError instanceof Error ? captureError.message : 'Foto gagal diambil. Coba lagi.';
       setError(message);
     } finally {
-      setCapturing(false);
+      if (target === 'cleanliness') setCapturingCleanliness(false);
+      else setCapturing(false);
     }
   };
 
   const submit = async () => {
     if (!photoUri) {
-      setError('Ambil foto langsung dengan kamera sebelum melanjutkan.');
+      setError(
+        isCheckOut && isPicketSession
+          ? 'Ambil foto Bukti Kehadiran 3 - Pulang terlebih dahulu.'
+          : isPicketSession
+            ? 'Ambil foto Bukti Kehadiran 1 - Datang terlebih dahulu.'
+            : 'Ambil foto langsung dengan kamera sebelum melanjutkan.',
+      );
       return;
     }
     if (evidenceMode) {
@@ -192,6 +240,10 @@ export default function AttendanceScreen() {
     }
 
     if (isCheckOut) {
+      if (isPicketSession && !cleanlinessPhotoUri) {
+        setError('Ambil foto Bukti Kehadiran 2 - Kebersihan sebelum menyelesaikan absensi.');
+        return;
+      }
       const validationError = validateCheckOut(isTeaching ? 'Mengajar' : 'Piket', {
         activityLog,
         meetingNumber,
@@ -227,14 +279,17 @@ export default function AttendanceScreen() {
           { text: 'Selesai', onPress: () => router.back() },
         ]);
       } else {
-        await attendanceApi.checkOutPicket(schedule.id, photoUri, {
+        await attendanceApi.checkOutPicket(schedule.id, photoUri, cleanlinessPhotoUri, {
           activityLog,
           checklist: picketChecklist,
+          hasTechnicalIssue,
           technicalIssues,
+          hasEquipmentLoan,
+          equipmentLoanNotes,
           suggestions,
         });
         bumpDataVersion();
-        showAlert('Absen keluar berhasil', 'Log kegiatan piket dan foto telah tersimpan.', [
+        showAlert('Absen keluar berhasil', 'Checklist, 3 bukti kehadiran, dan log piket telah tersimpan.', [
           { text: 'Selesai', onPress: () => router.back() },
         ]);
       }
@@ -290,9 +345,23 @@ export default function AttendanceScreen() {
       />
 
       <Panel style={styles.cameraPanel}>
-        <Text style={styles.cameraTitle}>Verifikasi kehadiran</Text>
+        <Text style={styles.cameraTitle}>
+          {avatarMode
+            ? 'Foto Profil'
+            : evidenceMode
+              ? 'Foto Bukti'
+              : isPicketSession && isCheckOut
+                ? 'Bukti Kehadiran 3 - Pulang'
+                : isPicketSession
+                  ? 'Bukti Kehadiran 1 - Datang'
+                  : 'Verifikasi kehadiran'}
+        </Text>
         <Text style={styles.cameraSubtitle}>
-          Kamera langsung aktif. Foto otomatis dikompresi di bawah 500 KB sebelum diunggah.
+          {isPicketSession && isCheckOut
+            ? 'Lab tutup min pukul 17:00, memastikan ruangan bersih dan semua alat lab dalam kondisi mati (kecuali server).'
+            : isPicketSession
+              ? 'Asisten Lab diharapkan datang pukul 07:30. Foto otomatis dikompresi di bawah 500 KB.'
+              : 'Kamera langsung aktif. Foto otomatis dikompresi di bawah 500 KB sebelum diunggah.'}
         </Text>
         <View style={styles.cameraFrame}>
           {photoUri ? (
@@ -364,13 +433,13 @@ export default function AttendanceScreen() {
           <AppButton
             title={capturing ? 'Memproses foto...' : 'Buka kamera & ambil foto'}
             disabled={capturing}
-            onPress={openWebCamera}
+            onPress={() => openWebCamera('main')}
           />
         ) : permission?.granted ? (
           <AppButton
             title={capturing ? 'Memproses foto...' : 'Ambil foto'}
             disabled={capturing}
-            onPress={() => void capturePhoto()}
+            onPress={() => void capturePhoto('main')}
           />
         ) : null}
       </Panel>
@@ -428,6 +497,36 @@ export default function AttendanceScreen() {
           ) : (
             <>
               <View style={styles.checklist}>
+                <Text style={styles.checklistTitle}>Bukti Kehadiran 2 - Kebersihan *</Text>
+                <Text style={styles.checklistHint}>
+                  Bukti diharapkan menunjukkan keadaan lab sudah bersih (disapu, dirapihkan, dilap).
+                </Text>
+                {cleanlinessPhotoUri ? (
+                  <Image
+                    source={{ uri: cleanlinessPhotoUri }}
+                    style={styles.cleanlinessPreview}
+                    resizeMode="cover"
+                  />
+                ) : null}
+                <AppButton
+                  variant="outline"
+                  title={
+                    capturingCleanliness
+                      ? 'Memproses foto...'
+                      : cleanlinessPhotoUri
+                        ? 'Ambil ulang foto kebersihan'
+                        : 'Ambil foto Bukti Kebersihan'
+                  }
+                  disabled={capturingCleanliness || submitting}
+                  onPress={() =>
+                    isWeb
+                      ? openWebCamera('cleanliness')
+                      : void capturePhoto('cleanliness')
+                  }
+                />
+              </View>
+
+              <View style={styles.checklist}>
                 <Text style={styles.checklistTitle}>Checklist kondisi laboratorium</Text>
                 <Text style={styles.checklistHint}>Centang kondisi yang sudah dipastikan.</Text>
                 {picketCheckOutChecklist.map((item) => {
@@ -452,6 +551,83 @@ export default function AttendanceScreen() {
                   );
                 })}
               </View>
+
+              <View style={styles.optionalFormBlock}>
+                <Pressable
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: hasTechnicalIssue }}
+                  onPress={() => setHasTechnicalIssue((prev) => !prev)}
+                  style={styles.checklistItem}>
+                  <View style={[styles.checkbox, hasTechnicalIssue && styles.checkboxChecked]}>
+                    {hasTechnicalIssue ? <Text style={styles.checkboxMark}>✓</Text> : null}
+                  </View>
+                  <Text style={styles.checklistLabel}>
+                    Ada catatan kendala teknis / kerusakan alat (opsional)
+                  </Text>
+                </Pressable>
+                {hasTechnicalIssue ? (
+                  <View style={styles.conditionalBox}>
+                    <TextField
+                      label="Catatan kendala teknis"
+                      value={technicalIssues}
+                      onChangeText={setTechnicalIssues}
+                      multiline
+                      placeholder="Tuliskan kendala teknis atau kondisi alat yang bermasalah"
+                    />
+                    {technicalIssueUtility?.url ? (
+                      <AppButton
+                        compact
+                        variant="outline"
+                        title={`Isi Form: ${technicalIssueUtility.title} ↗`}
+                        onPress={() => openFormUrl(technicalIssueUtility.url)}
+                      />
+                    ) : (
+                      <Text style={styles.checklistHint}>
+                        Link form kendala teknis dapat diatur pada menu Utilitas.
+                      </Text>
+                    )}
+                  </View>
+                ) : null}
+              </View>
+
+              <View style={styles.optionalFormBlock}>
+                <Pressable
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: hasEquipmentLoan }}
+                  onPress={() => setHasEquipmentLoan((prev) => !prev)}
+                  style={styles.checklistItem}>
+                  <View style={[styles.checkbox, hasEquipmentLoan && styles.checkboxChecked]}>
+                    {hasEquipmentLoan ? <Text style={styles.checkboxMark}>✓</Text> : null}
+                  </View>
+                  <Text style={styles.checklistLabel}>
+                    Ada catatan peminjaman / pengembalian alat (opsional)
+                  </Text>
+                </Pressable>
+                {hasEquipmentLoan ? (
+                  <View style={styles.conditionalBox}>
+                    <TextField
+                      label="Catatan peminjaman / pengembalian alat"
+                      value={equipmentLoanNotes}
+                      onChangeText={setEquipmentLoanNotes}
+                      multiline
+                      placeholder="Tuliskan nama alat, peminjam, atau status pengembalian"
+                    />
+                    {equipmentLoanUtility?.url ? (
+                      <AppButton
+                        compact
+                        variant="outline"
+                        title={`Isi Form: ${equipmentLoanUtility.title} ↗`}
+                        onPress={() => openFormUrl(equipmentLoanUtility.url)}
+                      />
+                    ) : (
+                      <Text style={styles.checklistHint}>
+                        Link form peminjaman alat dapat diatur pada menu Utilitas.
+                      </Text>
+                    )}
+                  </View>
+                ) : null}
+              </View>
+
               <TextField
                 label="Log kegiatan piket"
                 value={activityLog}
@@ -460,18 +636,11 @@ export default function AttendanceScreen() {
                 placeholder="Jelaskan kegiatan yang dilakukan (minimal 10 karakter)"
               />
               <TextField
-                label="Catatan kendala teknis atau alat di lab (opsional)"
-                value={technicalIssues}
-                onChangeText={setTechnicalIssues}
-                multiline
-                placeholder="Tuliskan kendala teknis atau kondisi alat, jika ada"
-              />
-              <TextField
-                label="Catatan saran untuk ke depannya (opsional)"
+                label="Saran untuk ke depannya (opsional)"
                 value={suggestions}
                 onChangeText={setSuggestions}
                 multiline
-                placeholder="Tuliskan saran perbaikan, jika ada"
+                placeholder="Tuliskan saran perbaikan laboratorium, jika ada"
               />
             </>
           )}
@@ -532,5 +701,20 @@ const styles = StyleSheet.create({
   checkboxChecked: { borderColor: colors.green, backgroundColor: colors.green },
   checkboxMark: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
   checklistLabel: { flex: 1, color: '#536176', fontSize: 12, lineHeight: 17 },
+  cleanlinessPreview: {
+    width: '100%',
+    height: 190,
+    borderRadius: 11,
+    backgroundColor: '#EEF2F4',
+  },
+  optionalFormBlock: { gap: 8 },
+  conditionalBox: {
+    gap: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#CBE6D8',
+    backgroundColor: '#F5FBF8',
+    padding: 11,
+  },
   secureNote: { color: colors.greenDark, fontSize: 11 },
 });

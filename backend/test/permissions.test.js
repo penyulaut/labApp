@@ -42,14 +42,21 @@ test('getEffectivePermissions respects superadmin, custom permissions, and legac
 });
 
 test('hasPermission and hasAnyPermission evaluate accurately', () => {
-  const akademia = { role: 'aslab', role_preset: 'akademia', permissions: ['manage_schedules'] };
+  const akademia = {
+    role: 'aslab',
+    role_preset: 'akademia',
+    permissions: ['manage_schedules', 'manage_approvals', 'manage_utilities', 'manage_settings'],
+  };
   assert.equal(hasPermission(akademia, 'manage_schedules'), true);
+  assert.equal(hasPermission(akademia, 'manage_utilities'), true);
+  assert.equal(hasPermission(akademia, 'view_utility_responses'), false);
   assert.equal(hasPermission(akademia, 'manage_accounts'), false);
   assert.equal(hasAnyPermission(akademia, ['manage_accounts', 'manage_schedules']), true);
   assert.equal(hasAnyPermission(akademia, ['manage_accounts', 'manage_roles']), false);
 });
 
 test('resolveRolePresetPayload resolves presets and custom permissions correctly', () => {
+  assert.equal(ALL_PERMISSIONS.includes('view_utility_responses'), true);
   for (const fullPreset of ['ketua', 'wakil', 'afo']) {
     const resolved = resolveRolePresetPayload({ rolePreset: fullPreset });
     assert.equal(resolved.rolePreset, fullPreset);
@@ -59,18 +66,18 @@ test('resolveRolePresetPayload resolves presets and custom permissions correctly
 
   assert.deepEqual(resolveRolePresetPayload({ rolePreset: 'akademia' }), {
     rolePreset: 'akademia',
-    permissions: ['manage_schedules'],
+    permissions: ['manage_schedules', 'manage_approvals', 'manage_utilities', 'manage_settings'],
     role: 'aslab',
   });
 
   assert.deepEqual(
     resolveRolePresetPayload({
       rolePreset: 'custom',
-      permissions: ['manage_announcements', 'manage_accounts', 'manage_announcements'],
+      permissions: ['view_utility_responses', 'manage_accounts', 'view_utility_responses'],
     }),
     {
       rolePreset: 'custom',
-      permissions: ['manage_announcements', 'manage_accounts'],
+      permissions: ['view_utility_responses', 'manage_accounts'],
       role: 'aslab',
     },
   );

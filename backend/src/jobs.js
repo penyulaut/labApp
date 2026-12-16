@@ -1,4 +1,6 @@
 import { query } from './db.js';
+import { sendPushToUsers } from './push.js';
+import { syncRotationSchedulesForDateRange } from './routes.js';
 
 export function startIncompleteAttendanceJob() {
   const run = async () => {
@@ -36,5 +38,69 @@ export function startIncompleteAttendanceJob() {
     const now = new Date();
     if (now.getHours() === 0 && now.getMinutes() < 5) void run();
   }, 60 * 1000);
+  timer.unref();
+}
+
+export function startPicketReminderJob() {
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try {
+      const clockRows = await query(
+        `SELECT EXTRACT(HOUR FROM NOW() AT TIME ZONE 'Asia/Jakarta')::integer AS hour,
+           (CURRENT_DATE + INTERVAL '1 day')::date::text AS tomorrow`,
+      );
+      const clock = clockRows[0];
+      if (!clock || Number(clock.hour) !== 21) return;
+
+      const tomorrow = clock.tomorrow;
+      await syncRotationSchedulesForDateRange(tomorrow, tomorrow);
+
+      const holidayRows = await query(
+        `SELECT 1 FROM picket_holidays WHERE ?::date BETWEEN start_date AND end_date LIMIT 1`,
+        [tomorrow],
+      );
+      if (holidayRows[0]) return;
+
+      const targets = await query(
+        `SELECT DISTINCT a.user_id, s.room_name
+         FROM picket_schedule_assignments a
+         JOIN picket_schedules s ON s.id = a.picket_schedule_id
+         JOIN users u ON u.id = a.user_id AND u.status = 'active' AND u.deleted_at IS NULL
+         WHERE s.schedule_date = ?::date
+           AND s.deleted_at IS NULL
+           AND a.status = 'scheduled'
+           AND NOT EXISTS (
+             SELECT 1 FROM push_reminder_logs l
+             WHERE l.schedule_date = ?::date AND l.user_id = a.user_id
+           )`,
+        [tomorrow, tomorrow],
+      );
+
+      for (const row of targets) {
+        const userId = Number(row.user_id);
+        await sendPushToUsers([userId], {
+          title: 'Pengingat Piket Besok · LabInfor',
+          body: `Besok (${tomorrow}) jadwal piket kamu pukul 07:30–17:00 di ${row.room_name}. Siapkan dirimu ya!`,
+          url: '/schedule',
+          tag: `picket-reminder-${tomorrow}-${userId}`,
+        });
+        await query(
+          `INSERT INTO push_reminder_logs (schedule_date, user_id)
+           VALUES (?::date, ?)
+           ON CONFLICT (schedule_date, user_id) DO NOTHING`,
+          [tomorrow, userId],
+        );
+      }
+    } catch (error) {
+      console.error('Picket reminder job failed:', error?.message || error);
+    } finally {
+      running = false;
+    }
+  };
+
+  void run();
+  const timer = setInterval(() => void run(), 60 * 1000);
   timer.unref();
 }

@@ -18,6 +18,7 @@ let accessTokenMemory: string | null = null;
 let refreshTokenMemory: string | null = null;
 let refreshPromise: Promise<string | null> | null = null;
 let unauthorizedHandler: (() => void) | null = null;
+let authSessionEpoch = 0;
 
 export function setOnUnauthorized(handler: (() => void) | null) {
   unauthorizedHandler = handler;
@@ -42,12 +43,16 @@ export async function initAuthTokens(): Promise<{
 }
 
 export async function setAuthTokens(accessToken: string, refreshToken: string): Promise<void> {
+  authSessionEpoch += 1;
+  refreshPromise = null;
   accessTokenMemory = accessToken;
   refreshTokenMemory = refreshToken;
   await saveStoredTokens(accessToken, refreshToken);
 }
 
 export async function clearAuthTokens(): Promise<void> {
+  authSessionEpoch += 1;
+  refreshPromise = null;
   accessTokenMemory = null;
   refreshTokenMemory = null;
   await clearStoredTokens();
@@ -56,11 +61,14 @@ export async function clearAuthTokens(): Promise<void> {
 async function refreshAccessToken(): Promise<string | null> {
   if (refreshPromise) return refreshPromise;
 
+  const epoch = authSessionEpoch;
   refreshPromise = (async () => {
     const token = refreshTokenMemory;
     if (!token) {
-      await clearAuthTokens();
-      unauthorizedHandler?.();
+      if (epoch === authSessionEpoch) {
+        await clearAuthTokens();
+        unauthorizedHandler?.();
+      }
       return null;
     }
 
@@ -68,8 +76,13 @@ async function refreshAccessToken(): Promise<string | null> {
       const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
         body: JSON.stringify({ refreshToken: token }),
       });
+
+      if (epoch !== authSessionEpoch) {
+        return null;
+      }
 
       if (!response.ok) {
         await clearAuthTokens();
@@ -78,6 +91,9 @@ async function refreshAccessToken(): Promise<string | null> {
       }
 
       const payload = (await response.json()) as { data?: AuthSession };
+      if (epoch !== authSessionEpoch) {
+        return null;
+      }
       const session = payload.data;
       if (!session?.accessToken || !session?.refreshToken) {
         await clearAuthTokens();
@@ -126,6 +142,7 @@ function buildUrl(
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { method = 'GET', body, formData, auth = true, query } = options;
   const url = buildUrl(path, query);
+  const requestEpoch = authSessionEpoch;
 
   const execute = async (tokenOverride?: string | null) => {
     const headers: Record<string, string> = {};
@@ -145,6 +162,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     return fetch(url, {
       method,
       headers,
+      cache: 'no-store',
       body: requestBody,
     });
   };
@@ -160,9 +178,9 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     );
   }
 
-  if (response.status === 401 && auth && refreshTokenMemory) {
+  if (response.status === 401 && auth && refreshTokenMemory && requestEpoch === authSessionEpoch) {
     const freshToken = await refreshAccessToken();
-    if (freshToken) {
+    if (freshToken && requestEpoch === authSessionEpoch) {
       try {
         response = await execute(freshToken);
       } catch {
@@ -188,7 +206,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     const code = payload?.error?.code || 'REQUEST_FAILED';
     const message =
       payload?.error?.message || `Permintaan gagal dengan status ${response.status}.`;
-    if (response.status === 401 && auth) {
+    if (response.status === 401 && auth && requestEpoch === authSessionEpoch) {
       await clearAuthTokens();
       unauthorizedHandler?.();
     }
@@ -198,8 +216,9 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   return (payload?.data as T) ?? (undefined as T);
 }
 
-export async function apiFetchBlob(path: string): Promise<Blob> {
-  const url = resolveMediaUrl(path);
+export async function apiFetchBlob(path: string, query?: Record<string, string | number | undefined | null>): Promise<Blob> {
+  const url = query ? buildUrl(path, query) : resolveMediaUrl(path);
+  const requestEpoch = authSessionEpoch;
 
   const execute = (tokenOverride?: string | null) => {
     const headers: Record<string, string> = {};
@@ -207,7 +226,7 @@ export async function apiFetchBlob(path: string): Promise<Blob> {
     if (token) {
       headers.Authorization = `Bearer ${token}`;
     }
-    return fetch(url, { method: 'GET', headers });
+    return fetch(url, { method: 'GET', headers, cache: 'no-store' });
   };
 
   let response: Response;
@@ -217,26 +236,26 @@ export async function apiFetchBlob(path: string): Promise<Blob> {
     throw new ApiError(
       0,
       'NETWORK_ERROR',
-      'Tidak dapat memuat media dari server. Periksa koneksi internet Anda.',
+      'Tidak dapat memuat file dari server. Periksa koneksi internet Anda.',
     );
   }
 
-  if (response.status === 401 && refreshTokenMemory) {
+  if (response.status === 401 && refreshTokenMemory && requestEpoch === authSessionEpoch) {
     const freshToken = await refreshAccessToken();
-    if (freshToken) {
+    if (freshToken && requestEpoch === authSessionEpoch) {
       response = await execute(freshToken);
     }
   }
 
   if (!response.ok) {
-    if (response.status === 401) {
+    if (response.status === 401 && requestEpoch === authSessionEpoch) {
       await clearAuthTokens();
       unauthorizedHandler?.();
     }
     throw new ApiError(
       response.status,
       'MEDIA_LOAD_FAILED',
-      `Gagal memuat foto (${response.status}).`,
+      `Gagal memuat file (${response.status}).`,
     );
   }
 

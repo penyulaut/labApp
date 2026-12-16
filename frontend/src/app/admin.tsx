@@ -1,9 +1,9 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
-import { adminApi, announcementApi, assistantApi, scheduleApi } from '@/api/endpoints';
+import { adminApi, announcementApi, assistantApi, attendanceApi, scheduleApi } from '@/api/endpoints';
 import { AuthenticatedImage } from '@/components/authenticated-image';
 import { DateTimePickerModal } from '@/components/date-time-picker-modal';
 import { RolePermissionModal } from '@/components/role-permission-modal';
@@ -16,6 +16,7 @@ import {
   type AssistantOption,
   type SwapRequestItem,
   type User,
+  type UtilityFormKind,
   type UtilityLink,
   formatIsoDate,
 } from '@/api/types';
@@ -105,6 +106,7 @@ export default function AdminScreen() {
   const canManageSchedules = hasPermission(user, 'manage_schedules');
   const canManageAnnouncements = hasPermission(user, 'manage_announcements');
   const canManageUtilities = hasPermission(user, 'manage_utilities');
+  const canViewUtilityResponses = hasPermission(user, 'view_utility_responses');
   const canManageSettings = hasPermission(user, 'manage_settings');
   const canAccessAdmin = hasAnyAdminAccess(user);
 
@@ -150,9 +152,12 @@ export default function AdminScreen() {
   const [editingUtility, setEditingUtility] = useState<UtilityLink | null>(null);
   const [utilityTitle, setUtilityTitle] = useState('');
   const [utilityUrl, setUtilityUrl] = useState('');
+  const [utilityResponseUrl, setUtilityResponseUrl] = useState('');
+  const [utilityFormKind, setUtilityFormKind] = useState<UtilityFormKind>('general');
   const [utilityCategory, setUtilityCategory] = useState('Form');
   const [utilityDescription, setUtilityDescription] = useState('');
   const [savingUtility, setSavingUtility] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
   const [settingValues, setSettingValues] = useState<AdminSettingDraft>(DEFAULT_ADMIN_SETTINGS);
   const [expandedLeavePhotoId, setExpandedLeavePhotoId] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -511,6 +516,8 @@ export default function AdminScreen() {
     setEditingUtility(null);
     setUtilityTitle('');
     setUtilityUrl('');
+    setUtilityResponseUrl('');
+    setUtilityFormKind('general');
     setUtilityCategory('Form');
     setUtilityDescription('');
     setShowUtilityForm(false);
@@ -519,37 +526,50 @@ export default function AdminScreen() {
   const openEditUtility = (item: UtilityLink) => {
     setEditingUtility(item);
     setUtilityTitle(item.title);
-    setUtilityUrl(item.url);
+    setUtilityUrl(item.url || '');
+    setUtilityResponseUrl(item.responseUrl || '');
+    setUtilityFormKind(item.formKind || 'general');
     setUtilityCategory(item.category || 'Form');
     setUtilityDescription(item.description || '');
     setShowUtilityForm(true);
   };
 
   const saveUtility = async () => {
-    if (utilityTitle.trim().length < 2 || !/^https?:\/\//i.test(utilityUrl.trim())) {
+    const cleanUrl = utilityUrl.trim();
+    const cleanResponseUrl = utilityResponseUrl.trim();
+    if (utilityTitle.trim().length < 2) {
+      showAlert('Data belum valid', 'Judul form minimal 2 karakter.');
+      return;
+    }
+    if (!cleanUrl && !(canViewUtilityResponses && cleanResponseUrl)) {
       showAlert(
-        'Data belum valid',
-        'Judul minimal 2 karakter dan URL harus diawali http:// atau https://.',
+        'Link belum diisi',
+        'Isi minimal salah satu Link Forms atau Link Response.',
       );
+      return;
+    }
+    if (cleanUrl && !/^https?:\/\//i.test(cleanUrl)) {
+      showAlert('URL Form tidak valid', 'Link Forms harus diawali http:// atau https://.');
+      return;
+    }
+    if (canViewUtilityResponses && cleanResponseUrl && !/^https?:\/\//i.test(cleanResponseUrl)) {
+      showAlert('URL Response tidak valid', 'Link Response harus diawali http:// atau https://.');
       return;
     }
     setSavingUtility(true);
     try {
+      const payload = {
+        title: utilityTitle.trim(),
+        url: cleanUrl,
+        ...(canViewUtilityResponses ? { responseUrl: cleanResponseUrl } : {}),
+        formKind: utilityFormKind,
+        category: utilityCategory.trim() || 'Form',
+        description: utilityDescription.trim(),
+      };
       if (editingUtility) {
-        await adminApi.updateUtility(editingUtility.id, {
-          title: utilityTitle.trim(),
-          url: utilityUrl.trim(),
-          category: utilityCategory.trim() || 'Form',
-          description: utilityDescription.trim(),
-        });
+        await adminApi.updateUtility(editingUtility.id, payload);
       } else {
-        await adminApi.createUtility({
-          title: utilityTitle.trim(),
-          url: utilityUrl.trim(),
-          category: utilityCategory.trim() || 'Form',
-          description: utilityDescription.trim(),
-          isActive: true,
-        });
+        await adminApi.createUtility({ ...payload, isActive: true });
       }
       resetUtilityForm();
       bumpDataVersion();
@@ -565,6 +585,29 @@ export default function AdminScreen() {
       );
     } finally {
       setSavingUtility(false);
+    }
+  };
+
+  const handleExportCsv = async () => {
+    setExportingCsv(true);
+    try {
+      const blob = await attendanceApi.downloadCsv();
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        const objectUrl = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = objectUrl;
+        anchor.download = `labassist-attendance-${toDateKey(new Date()).slice(0, 7)}.csv`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(objectUrl);
+      } else {
+        showAlert('Ekspor tersedia di Web/PWA', 'Buka LabInfor melalui browser untuk mengunduh file CSV.');
+      }
+    } catch (err) {
+      showAlert('Gagal ekspor CSV', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+    } finally {
+      setExportingCsv(false);
     }
   };
 
@@ -1230,13 +1273,19 @@ export default function AdminScreen() {
               disabled={savingSettings}
               onPress={() => void saveSettings()}
             />
+            <AppButton
+              variant="outline"
+              title={exportingCsv ? 'Mengunduh...' : 'Export Rekap Absensi (CSV)'}
+              disabled={exportingCsv}
+              onPress={() => void handleExportCsv()}
+            />
           </View>
         ) : null}
 
         {activeTab === 'Utilitas' ? (
           <>
             <AppButton
-              title={showUtilityForm ? 'Tutup form' : 'Tambah tautan'}
+              title={showUtilityForm ? 'Tutup form' : 'Tambah form / tautan'}
               variant="outline"
               onPress={() => {
                 if (showUtilityForm) {
@@ -1249,18 +1298,47 @@ export default function AdminScreen() {
             {showUtilityForm ? (
               <View style={styles.newScheduleForm}>
                 <TextField
-                  label="Judul tautan / form"
+                  label="Judul form / tautan"
                   value={utilityTitle}
                   onChangeText={setUtilityTitle}
-                  placeholder="Contoh: Form Pengajuan Inventaris"
+                  placeholder="Contoh: Form Kendala Teknis Lab"
+                />
+                <ChoiceChips
+                  label="Fungsi form (integrasi absensi piket)"
+                  options={['Umum', 'Kendala Teknis', 'Peminjaman Alat']}
+                  selected={
+                    utilityFormKind === 'technical_issue'
+                      ? 'Kendala Teknis'
+                      : utilityFormKind === 'equipment_loan'
+                        ? 'Peminjaman Alat'
+                        : 'Umum'
+                  }
+                  onSelect={(val) =>
+                    setUtilityFormKind(
+                      val === 'Kendala Teknis'
+                        ? 'technical_issue'
+                        : val === 'Peminjaman Alat'
+                          ? 'equipment_loan'
+                          : 'general',
+                    )
+                  }
                 />
                 <TextField
-                  label="URL tujuan (http:// atau https://)"
+                  label="Link Forms (opsional)"
                   value={utilityUrl}
                   onChangeText={setUtilityUrl}
                   autoCapitalize="none"
-                  placeholder="https://forms.gle/..."
+                  placeholder="https://forms.gle/... (kosongkan jika hanya link response)"
                 />
+                {canViewUtilityResponses ? (
+                  <TextField
+                    label="Link Response (opsional, khusus role Lihat Response)"
+                    value={utilityResponseUrl}
+                    onChangeText={setUtilityResponseUrl}
+                    autoCapitalize="none"
+                    placeholder="https://docs.google.com/spreadsheets/..."
+                  />
+                ) : null}
                 <ChoiceChips
                   label="Kategori"
                   options={['Form', 'Dokumen', 'Portal', 'Lainnya']}
@@ -1280,7 +1358,7 @@ export default function AdminScreen() {
                       ? 'Menyimpan...'
                       : editingUtility
                         ? 'Simpan perubahan'
-                        : 'Tambah tautan'
+                        : 'Tambah form / tautan'
                   }
                   disabled={savingUtility}
                   onPress={() => void saveUtility()}
@@ -1293,7 +1371,13 @@ export default function AdminScreen() {
                 <View key={item.id} style={styles.scheduleRow}>
                   <View style={styles.scheduleHeader}>
                     <Text style={styles.scheduleKind}>
-                      #{index + 1} · {item.category} · {item.isActive ? 'Aktif' : 'Nonaktif'}
+                      #{index + 1} · {item.category}
+                      {item.formKind === 'technical_issue'
+                        ? ' · Kendala Teknis'
+                        : item.formKind === 'equipment_loan'
+                          ? ' · Peminjaman Alat'
+                          : ''}{' '}
+                      · {item.isActive ? 'Aktif' : 'Nonaktif'}
                     </Text>
                     <View style={styles.scheduleActions}>
                       <Pressable
@@ -1322,7 +1406,10 @@ export default function AdminScreen() {
                     </View>
                   </View>
                   <Text style={styles.requestTitle}>{item.title}</Text>
-                  <Text style={styles.requestDetail}>{item.url}</Text>
+                  {item.url ? <Text style={styles.requestDetail}>Form: {item.url}</Text> : null}
+                  {item.responseUrl ? (
+                    <Text style={styles.requestDetail}>Response: {item.responseUrl}</Text>
+                  ) : null}
                   {item.description ? (
                     <Text style={styles.requestDetail}>{item.description}</Text>
                   ) : null}

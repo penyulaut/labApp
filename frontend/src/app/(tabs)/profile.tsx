@@ -1,10 +1,15 @@
-import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useState } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 
 import { ApiError } from "@/api/client";
-import { authApi } from "@/api/endpoints";
+import { authApi, pushApi } from "@/api/endpoints";
 import { compressPhotoUnderLimit } from "@/api/photo";
+import {
+  getWebPushStatus,
+  subscribeWebPush,
+  unsubscribeWebPush,
+} from "@/api/push";
 import { formatIsoDate, getInitials } from "@/api/types";
 import { hasAnyAdminAccess, getRoleBadgeLabel } from "@/domain/permissions";
 import {
@@ -28,6 +33,67 @@ export default function ProfileScreen() {
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [savingPassword, setSavingPassword] = useState(false);
+  const [pushStatus, setPushStatus] = useState<{
+    supported: boolean;
+    permission: string;
+    subscribed: boolean;
+  }>({ supported: false, permission: "default", subscribed: false });
+  const [pushBusy, setPushBusy] = useState(false);
+
+  const loadPushStatus = useCallback(async () => {
+    const next = await getWebPushStatus();
+    setPushStatus(next);
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadPushStatus();
+    }, [loadPushStatus]),
+  );
+
+  const togglePush = async () => {
+    setPushBusy(true);
+    try {
+      if (pushStatus.subscribed) {
+        await unsubscribeWebPush();
+        showAlert("Notifikasi dimatikan", "Perangkat ini tidak lagi menerima push notification.");
+      } else {
+        await subscribeWebPush();
+        showAlert(
+          "Notifikasi aktif",
+          "Pengumuman baru & pengingat piket H-1 jam 21:00 akan dikirim ke perangkat ini.",
+        );
+      }
+      await loadPushStatus();
+    } catch (err) {
+      showAlert(
+        "Gagal mengatur notifikasi",
+        err instanceof Error ? err.message : "Periksa izin notifikasi browser.",
+      );
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const testPush = async () => {
+    setPushBusy(true);
+    try {
+      const result = await pushApi.test();
+      showAlert(
+        result.sent > 0 ? "Tes notifikasi dikirim" : "Tidak ada langganan aktif",
+        result.sent > 0
+          ? "Periksa panel notifikasi perangkat Anda."
+          : "Aktifkan notifikasi terlebih dahulu pada perangkat ini.",
+      );
+    } catch (err) {
+      showAlert(
+        "Gagal mengirim tes",
+        err instanceof ApiError ? err.message : "Terjadi kesalahan.",
+      );
+    } finally {
+      setPushBusy(false);
+    }
+  };
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -246,6 +312,48 @@ export default function ProfileScreen() {
       </Panel>
 
       <Panel style={styles.otherPanel}>
+        <Text style={styles.sectionTitle}>Notifikasi Push</Text>
+        {pushStatus.supported ? (
+          <>
+            <Text style={styles.pushNote}>
+              Status:{" "}
+              {pushStatus.subscribed
+                ? "Aktif (Pengumuman baru & pengingat piket jam 21:00 H-1)"
+                : "Belum aktif di perangkat ini"}
+            </Text>
+            <View style={styles.avatarActions}>
+              <AppButton
+                compact
+                variant={pushStatus.subscribed ? "outline" : "primary"}
+                title={
+                  pushBusy
+                    ? "Memproses..."
+                    : pushStatus.subscribed
+                      ? "Matikan notifikasi"
+                      : "Aktifkan notifikasi"
+                }
+                disabled={pushBusy}
+                onPress={() => void togglePush()}
+              />
+              {pushStatus.subscribed ? (
+                <AppButton
+                  compact
+                  variant="outline"
+                  title="Tes notifikasi"
+                  disabled={pushBusy}
+                  onPress={() => void testPush()}
+                />
+              ) : null}
+            </View>
+          </>
+        ) : (
+          <Text style={styles.pushNote}>
+            Untuk menerima notifikasi di iPhone, tambahkan website ini ke Home Screen (Safari → Share → Add to Home Screen) lalu buka dari ikon LabInfor.
+          </Text>
+        )}
+      </Panel>
+
+      <Panel style={styles.otherPanel}>
         <Text style={styles.sectionTitle}>Lainnya</Text>
         {hasAnyAdminAccess(user) ? (
           <AppButton
@@ -321,4 +429,5 @@ const styles = StyleSheet.create({
   passwordPanel: { gap: 13 },
   sectionTitle: { color: "#28354A", fontSize: 16, fontWeight: "700" },
   otherPanel: { gap: 10 },
+  pushNote: { color: colors.muted, fontSize: 12, lineHeight: 17 },
 });

@@ -1,3 +1,56 @@
+const FIELD_LABELS = {
+  name: 'Nama lengkap',
+  nim: 'NIM',
+  email: 'Email',
+  phone: 'Nomor WhatsApp',
+  division: 'Divisi',
+  password: 'Password',
+  currentPassword: 'Password saat ini',
+  newPassword: 'Password baru',
+  title: 'Judul',
+  content: 'Isi',
+  url: 'Link Forms',
+  responseUrl: 'Link Response',
+  roomName: 'Ruangan',
+  startDate: 'Tanggal mulai',
+  endDate: 'Tanggal selesai',
+  date: 'Tanggal',
+  reason: 'Alasan',
+  activityLog: 'Log kegiatan piket',
+  topicTaught: 'Materi praktikum',
+  meetingNumber: 'Nomor pertemuan',
+  studentsPresent: 'Jumlah mahasiswa hadir',
+};
+
+export function formatZodError(error) {
+  const issues = Array.isArray(error?.issues) ? error.issues : [];
+  if (!issues.length) {
+    return 'Periksa kembali data yang dikirim.';
+  }
+  const messages = [];
+  for (const issue of issues) {
+    const rawKey = issue?.path?.length ? String(issue.path[0]) : '';
+    const label = FIELD_LABELS[rawKey] || rawKey;
+    const msg = String(issue?.message || '').trim();
+    if (!msg || msg === 'Invalid input' || msg.startsWith('Invalid input:')) {
+      if (issue?.code === 'too_small' && Number.isFinite(issue?.minimum)) {
+        messages.push(`${label || 'Input'} minimal ${issue.minimum} karakter.`);
+      } else if (issue?.code === 'too_big' && Number.isFinite(issue?.maximum)) {
+        messages.push(`${label || 'Input'} maksimal ${issue.maximum} karakter.`);
+      } else {
+        messages.push(`${label || 'Data'} belum valid.`);
+      }
+      continue;
+    }
+    if (label && !msg.toLowerCase().includes(label.toLowerCase())) {
+      messages.push(`${label}: ${msg}`);
+    } else {
+      messages.push(msg);
+    }
+  }
+  return Array.from(new Set(messages)).slice(0, 3).join(' ');
+}
+
 export class HttpError extends Error {
   constructor(status, message, code = 'REQUEST_ERROR', details) {
     super(message);
@@ -16,11 +69,15 @@ export function errorHandler(error, _req, res, _next) {
     return res.status(400).json({ error: { code: 'INVALID_JSON', message: 'Format JSON pada permintaan tidak valid.' } });
   }
   if (error?.code === '23505') {
-    return res.status(409).json({ error: { code: 'CONFLICT', message: 'Data sudah terdaftar.' } });
+    const context = `${error?.constraint || ''} ${error?.detail || ''}`.toLowerCase();
+    let conflictMsg = 'Data sudah terdaftar.';
+    if (context.includes('email')) conflictMsg = 'Email sudah terdaftar. Gunakan email lain atau masuk ke akun Anda.';
+    else if (context.includes('nim')) conflictMsg = 'NIM sudah terdaftar. Gunakan NIM lain atau masuk ke akun Anda.';
+    return res.status(409).json({ error: { code: 'CONFLICT', message: conflictMsg } });
   }
   if (error?.name === 'ZodError') {
     return res.status(400).json({
-      error: { code: 'VALIDATION_ERROR', message: 'Periksa kembali data yang dikirim.', details: error.issues },
+      error: { code: 'VALIDATION_ERROR', message: formatZodError(error), details: error.issues },
     });
   }
   if (error?.name === 'MulterError' || error?.code === 'LIMIT_FILE_SIZE') {

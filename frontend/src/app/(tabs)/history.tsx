@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -29,6 +30,9 @@ import {
 } from '@/components/labassist-ui';
 import { colors } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
+import { picketCheckOutChecklist } from '@/domain/labassist';
+import { hasPermission } from '@/domain/permissions';
+import { showAlert } from '@/utils/alert';
 
 const MONTH_OPTIONS = [
   'Semua',
@@ -65,6 +69,44 @@ export default function HistoryScreen() {
   const [error, setError] = useState('');
   const [selectedRecord, setSelectedRecord] = useState<AttendanceRecord | null>(null);
   const [filterPicker, setFilterPicker] = useState<'month' | 'year' | null>(null);
+  const [exportingCsv, setExportingCsv] = useState(false);
+
+  const canReviewAllAndExport = hasPermission(user, 'manage_settings');
+
+  const handleExportCsv = async () => {
+    setExportingCsv(true);
+    try {
+      const monthIndex = MONTH_OPTIONS.indexOf(month);
+      const monthParam = monthIndex > 0 ? monthIndex : undefined;
+      const yearParam = year !== 'Semua' ? Number(year) : undefined;
+      const blob = await attendanceApi.downloadCsv({
+        month: monthParam,
+        year: yearParam,
+      });
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        const objectUrl = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = objectUrl;
+        const suffix =
+          monthParam && yearParam
+            ? `${yearParam}-${String(monthParam).padStart(2, '0')}`
+            : yearParam
+              ? `${yearParam}`
+              : 'all';
+        anchor.download = `labassist-attendance-${suffix}.csv`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(objectUrl);
+      } else {
+        showAlert('Ekspor CSV tersedia di Web', 'Gunakan versi Web/PWA untuk mengunduh file CSV.');
+      }
+    } catch (err) {
+      showAlert('Gagal ekspor CSV', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+    } finally {
+      setExportingCsv(false);
+    }
+  };
 
   const loadHistory = useCallback(
     async (isRefresh = false, silent = false) => {
@@ -122,6 +164,17 @@ export default function HistoryScreen() {
           eyebrow="REKAP KEHADIRAN"
           title="Riwayat Absensi"
           subtitle="Pantau kehadiran dan aktivitas laboratoriummu."
+          action={
+            canReviewAllAndExport ? (
+              <AppButton
+                compact
+                variant="outline"
+                title={exportingCsv ? 'Mengunduh...' : 'Export CSV'}
+                disabled={exportingCsv}
+                onPress={() => void handleExportCsv()}
+              />
+            ) : undefined
+          }
         />
         <Panel style={styles.filterPanel}>
           <View style={styles.filterSelectorRow}>
@@ -191,6 +244,12 @@ export default function HistoryScreen() {
                     {selectedRecord.kind === 'picket' ? 'PIKET LABORATORIUM' : 'MENGAJAR PRAKTIKUM'}
                   </Text>
                   <Text style={styles.modalTitle}>{selectedRecord.title}</Text>
+                  {selectedRecord.userName ? (
+                    <Text style={styles.modalDetail}>
+                      Petugas: {selectedRecord.userName}
+                      {selectedRecord.userNim ? ` (${selectedRecord.userNim})` : ''}
+                    </Text>
+                  ) : null}
                   <Text style={styles.modalDetail}>{selectedRecord.detail}</Text>
                   <Text style={styles.modalDate}>{formatIsoDate(selectedRecord.checkIn)}</Text>
 
@@ -221,10 +280,62 @@ export default function HistoryScreen() {
                     </View>
                   ) : null}
 
-                  {selectedRecord.notes ? (
+                  {selectedRecord.closingChecklist ? (
                     <View style={styles.noteBlock}>
-                      <Text style={styles.noteLabel}>Catatan kendala</Text>
-                      <Text style={styles.noteValue}>{selectedRecord.notes}</Text>
+                      <Text style={styles.noteLabel}>Checklist Kondisi Lab</Text>
+                      {[
+                        {
+                          label: picketCheckOutChecklist[0].label,
+                          done: selectedRecord.closingChecklist.ac_projector_off,
+                        },
+                        {
+                          label: picketCheckOutChecklist[1].label,
+                          done: selectedRecord.closingChecklist.whiteboard_clean,
+                        },
+                        {
+                          label: picketCheckOutChecklist[2].label,
+                          done: selectedRecord.closingChecklist.chairs_tables_neat,
+                        },
+                        {
+                          label: picketCheckOutChecklist[3].label,
+                          done: selectedRecord.closingChecklist.lights_off,
+                        },
+                        {
+                          label: picketCheckOutChecklist[4].label,
+                          done: selectedRecord.closingChecklist.windows_doors_locked,
+                        },
+                        {
+                          label: picketCheckOutChecklist[5].label,
+                          done: selectedRecord.closingChecklist.room_swept,
+                        },
+                      ].map((row) => (
+                        <Text key={row.label} style={styles.checklistResultText}>
+                          {row.done ? '✓' : '✕'} {row.label}
+                        </Text>
+                      ))}
+                    </View>
+                  ) : null}
+
+                  {selectedRecord.hasTechnicalIssue || selectedRecord.notes ? (
+                    <View style={styles.noteBlock}>
+                      <Text style={styles.noteLabel}>
+                        Kendala teknis{selectedRecord.hasTechnicalIssue ? ' (Dilaporkan)' : ''}
+                      </Text>
+                      <Text style={styles.noteValue}>
+                        {selectedRecord.notes || 'Dilaporkan melalui form utilitas.'}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  {selectedRecord.hasEquipmentLoan || selectedRecord.equipmentLoanNotes ? (
+                    <View style={styles.noteBlock}>
+                      <Text style={styles.noteLabel}>
+                        Peminjaman / Pengembalian Alat
+                        {selectedRecord.hasEquipmentLoan ? ' (Dilaporkan)' : ''}
+                      </Text>
+                      <Text style={styles.noteValue}>
+                        {selectedRecord.equipmentLoanNotes || 'Dilaporkan melalui form utilitas.'}
+                      </Text>
                     </View>
                   ) : null}
 
@@ -235,16 +346,35 @@ export default function HistoryScreen() {
                     </View>
                   ) : null}
 
-                  <Text style={styles.photoLabel}>Foto Absen Masuk</Text>
+                  <Text style={styles.photoLabel}>
+                    {selectedRecord.kind === 'picket'
+                      ? 'Bukti Kehadiran 1 - Datang'
+                      : 'Foto Absen Masuk'}
+                  </Text>
                   <AuthenticatedImage
                     path={selectedRecord.checkInPhotoUrl}
                     style={styles.photo}
                     contentFit="cover"
                   />
 
+                  {selectedRecord.cleanlinessPhotoUrl ? (
+                    <>
+                      <Text style={styles.photoLabel}>Bukti Kehadiran 2 - Kebersihan</Text>
+                      <AuthenticatedImage
+                        path={selectedRecord.cleanlinessPhotoUrl}
+                        style={styles.photo}
+                        contentFit="cover"
+                      />
+                    </>
+                  ) : null}
+
                   {selectedRecord.checkOutPhotoUrl ? (
                     <>
-                      <Text style={styles.photoLabel}>Foto Absen Keluar</Text>
+                      <Text style={styles.photoLabel}>
+                        {selectedRecord.kind === 'picket'
+                          ? 'Bukti Kehadiran 3 - Pulang'
+                          : 'Foto Absen Keluar'}
+                      </Text>
                       <AuthenticatedImage
                         path={selectedRecord.checkOutPhotoUrl}
                         style={styles.photo}
@@ -350,6 +480,12 @@ function ActivityCard({
         </View>
         <View style={styles.activityCopy}>
           <Text style={styles.activityTitle}>{record.title}</Text>
+          {record.userName ? (
+            <Text style={styles.activityDetail}>
+              {record.userName}
+              {record.userNim ? ` · ${record.userNim}` : ''}
+            </Text>
+          ) : null}
           <Text style={styles.activityDetail}>{record.detail}</Text>
           <Text style={styles.activityDate}>{formatIsoDate(record.checkIn)}</Text>
           <Text style={styles.times}>
@@ -414,6 +550,7 @@ const styles = StyleSheet.create({
   noteBlock: { gap: 4 },
   noteLabel: { color: colors.softMuted, fontSize: 11, fontWeight: '700' },
   noteValue: { color: colors.ink, fontSize: 12, lineHeight: 18 },
+  checklistResultText: { color: colors.ink, fontSize: 11, lineHeight: 17 },
   photoLabel: { color: '#536176', fontSize: 12, fontWeight: '700', marginTop: 4 },
   photo: { width: '100%', height: 220, borderRadius: 12, backgroundColor: '#EEF2F4' },
 });

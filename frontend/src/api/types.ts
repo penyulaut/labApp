@@ -8,6 +8,7 @@ export type PermissionKey =
   | 'manage_announcements'
   | 'manage_approvals'
   | 'manage_utilities'
+  | 'view_utility_responses'
   | 'manage_settings'
   | 'manage_roles';
 export type RolePreset =
@@ -92,11 +93,15 @@ export type AnnouncementComment = {
   createdAt: string;
 };
 
+export type UtilityFormKind = 'general' | 'technical_issue' | 'equipment_loan';
+
 export type UtilityLink = {
   id: string;
   title: string;
   description: string;
   url: string;
+  responseUrl?: string | null;
+  formKind?: UtilityFormKind;
   category: string;
   sortOrder: number;
   isActive: boolean;
@@ -129,13 +134,23 @@ export type AssistantOption = {
   avatarUrl?: string | null;
 };
 
+export type PicketHoliday = {
+  id: string;
+  title: string;
+  startDate: string;
+  endDate: string;
+  createdAt?: string;
+};
+
 export type CalendarDay = {
   date: string;
   dayNumber: number;
   inMonth: boolean;
   isToday: boolean;
   isPast: boolean;
-  source: 'attendance' | 'override' | 'template' | 'empty';
+  isHoliday?: boolean;
+  holidayTitle?: string | null;
+  source: 'attendance' | 'override' | 'template' | 'holiday' | 'empty';
   roomName: string;
   reason: string;
   isOverride: boolean;
@@ -176,9 +191,11 @@ export type CalendarResponse = {
     startDate: string;
     memberOrder: number[];
   };
+  holidays?: PicketHoliday[];
   days: CalendarDay[];
   workload: {
     totalWeekdays: number;
+    holidayWeekdays?: number;
     assignedWeekdays: number;
     unassignedWeekdays: number;
     hoursPerShift: number;
@@ -214,6 +231,8 @@ export type ApiPicketChecklist = {
 export type AttendanceRecord = {
   id: string;
   kind: BackendScheduleKind;
+  userName?: string;
+  userNim?: string;
   title: string;
   detail: string;
   className: string | null;
@@ -226,7 +245,11 @@ export type AttendanceRecord = {
   closingChecklist: ApiPicketChecklist | null;
   notes: string | null;
   futureSuggestions: string | null;
+  hasTechnicalIssue?: boolean;
+  hasEquipmentLoan?: boolean;
+  equipmentLoanNotes?: string | null;
   checkInPhotoUrl: string;
+  cleanlinessPhotoUrl?: string | null;
   checkOutPhotoUrl: string | null;
 };
 

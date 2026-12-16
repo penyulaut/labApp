@@ -4,6 +4,7 @@ export const ALL_PERMISSIONS = [
   'manage_announcements',
   'manage_approvals',
   'manage_utilities',
+  'view_utility_responses',
   'manage_settings',
   'manage_roles',
 ];
@@ -15,7 +16,12 @@ export const ROLE_PRESETS = {
   ketua: [...ALL_PERMISSIONS],
   wakil: [...ALL_PERMISSIONS],
   afo: [...ALL_PERMISSIONS],
-  akademia: ['manage_schedules'],
+  akademia: [
+    'manage_schedules',
+    'manage_approvals',
+    'manage_utilities',
+    'manage_settings',
+  ],
 };
 
 const VALID_ASSIGNABLE_PRESETS = new Set([

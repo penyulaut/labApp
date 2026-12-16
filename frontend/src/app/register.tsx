@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { StyleSheet, Text } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 
 import { ApiError } from "@/api/client";
 import { authApi } from "@/api/endpoints";
@@ -26,29 +26,49 @@ export default function RegisterScreen() {
   const [submitting, setSubmitting] = useState(false);
 
   const handleRegister = async () => {
-    if (
-      !name.trim() ||
-      !nim.trim() ||
-      !email.trim() ||
-      !phone.trim() ||
-      !division.trim()
-    ) {
-      setError("Lengkapi semua biodata sebelum mendaftar.");
+    const trimmedName = name.trim();
+    const trimmedNim = nim.trim();
+    const trimmedEmail = email.trim().toLowerCase();
+    const trimmedPhone = phone.trim();
+    const trimmedDivision = division.trim();
+
+    if (trimmedName.length < 2) {
+      setError("Nama lengkap minimal 2 karakter.");
+      return;
+    }
+    if (trimmedNim.length < 4) {
+      setError("NIM minimal 4 karakter (contoh: 2210512048).");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setError("Format email tidak valid (contoh: nama@kampus.ac.id).");
+      return;
+    }
+    if (trimmedPhone.length < 8) {
+      setError("Nomor WhatsApp minimal 8 angka/karakter (contoh: 081234567890).");
+      return;
+    }
+    if (trimmedDivision.length < 2) {
+      setError("Divisi laboratorium minimal 2 karakter (contoh: TechOps).");
       return;
     }
     if (password.length < 8) {
       setError("Password minimal 8 karakter.");
       return;
     }
+    if (password.length > 72) {
+      setError("Password maksimal 72 karakter.");
+      return;
+    }
     setSubmitting(true);
     setError("");
     try {
       const result = await authApi.register({
-        name: name.trim(),
-        nim: nim.trim(),
-        email: email.trim().toLowerCase(),
-        phone: phone.trim(),
-        division: division.trim(),
+        name: trimmedName,
+        nim: trimmedNim,
+        email: trimmedEmail,
+        phone: trimmedPhone,
+        division: trimmedDivision,
         password,
       });
       showAlert(
@@ -136,7 +156,11 @@ export default function RegisterScreen() {
           secureTextEntry
           placeholder="Minimal 8 karakter"
         />
-        {error ? <Text style={styles.error}>{error}</Text> : null}
+        {error ? (
+          <View style={styles.errorBox}>
+            <Text style={styles.error}>{error}</Text>
+          </View>
+        ) : null}
         <AppButton
           title={submitting ? "Mendaftar..." : "Daftar akun"}
           disabled={submitting}
@@ -149,5 +173,13 @@ export default function RegisterScreen() {
 
 const styles = StyleSheet.create({
   card: { gap: 14 },
-  error: { color: colors.red, fontSize: 12, lineHeight: 17 },
+  errorBox: {
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: "#F0DCD9",
+    backgroundColor: colors.redSoft,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  error: { color: colors.red, fontSize: 12, fontWeight: "600", lineHeight: 17 },
 });

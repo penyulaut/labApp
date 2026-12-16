@@ -51,11 +51,11 @@ export function sortSchedulesByCompletion<
 }
 
 export const picketCheckOutChecklist = [
-  { id: 'acAndProjectorOff', label: 'AC dan proyektor sudah mati' },
+  { id: 'acAndProjectorOff', label: 'AC, Proyektor sudah mati' },
   { id: 'whiteboardClean', label: 'Papan tulis sudah bersih' },
-  { id: 'chairsAndTablesTidy', label: 'Kursi dan meja sudah rapi' },
+  { id: 'chairsAndTablesTidy', label: 'Kursi dan meja sudah rapih' },
   { id: 'lightsOff', label: 'Lampu sudah dimatikan' },
-  { id: 'windowsAndDoorsLocked', label: 'Jendela dan pintu sudah terkunci' },
+  { id: 'windowsAndDoorsLocked', label: 'Jendela dan Pintu sudah terkunci' },
   { id: 'roomSweptAndClean', label: 'Ruangan sudah bersih dan disapu' },
 ] as const;
 
@@ -64,7 +64,10 @@ export type PicketChecklistItemId = (typeof picketCheckOutChecklist)[number]['id
 export type PicketCheckOutReport = {
   activityLog: string;
   checklist: Record<PicketChecklistItemId, boolean>;
+  hasTechnicalIssue: boolean;
   technicalIssues: string;
+  hasEquipmentLoan: boolean;
+  equipmentLoanNotes: string;
   suggestions: string;
 };
 
