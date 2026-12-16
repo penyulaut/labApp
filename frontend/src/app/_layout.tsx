@@ -24,11 +24,6 @@ function AuthGate() {
       return;
     }
 
-    if (user?.role === 'admin' && rootSegment !== 'admin') {
-      router.replace('/admin');
-      return;
-    }
-
     if (user && (rootSegment === 'login' || rootSegment === 'register')) {
       router.replace('/(tabs)');
       return;

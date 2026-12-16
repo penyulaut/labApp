@@ -13,9 +13,11 @@ import {
   type AttendanceRecord,
   type AuthSession,
   type BackendScheduleKind,
+  type CalendarResponse,
   type DashboardResponse,
   type LeaveRequestItem,
   type LeaveType,
+  type RotationTemplateResponse,
   type SwapRequestItem,
   type User,
   type UtilityLink,
@@ -116,6 +118,41 @@ export type CreateSchedulePayload =
 export const scheduleApi = {
   list(params?: { kind?: BackendScheduleKind; startDate?: string; endDate?: string }) {
     return apiRequest<ApiSchedule[]>('/schedules', { query: params });
+  },
+  getCalendar(month?: string) {
+    return apiRequest<CalendarResponse>('/schedules/calendar', {
+      query: month ? { month } : undefined,
+    });
+  },
+  getRotationTemplate() {
+    return apiRequest<RotationTemplateResponse>('/schedules/rotation-template');
+  },
+  updateRotationTemplate(payload: {
+    roomName: string;
+    startDate: string;
+    memberOrder: number[];
+  }) {
+    return apiRequest<RotationTemplateResponse>('/schedules/rotation-template', {
+      method: 'PUT',
+      body: payload,
+    });
+  },
+  overrideCalendarDay(date: string, payload: { userId: number | null; reason?: string }) {
+    return apiRequest<{
+      date: string;
+      userId: number | null;
+      reason: string;
+      message: string;
+    }>(`/schedules/calendar/${date}`, {
+      method: 'PUT',
+      body: payload,
+    });
+  },
+  resetCalendarDay(date: string) {
+    return apiRequest<{ date: string; message: string }>(
+      `/schedules/calendar/${date}/override`,
+      { method: 'DELETE' },
+    );
   },
   create(payload: CreateSchedulePayload) {
     return apiRequest<{ id: string; message: string }>('/schedules', {
@@ -331,6 +368,12 @@ export const adminApi = {
     return apiRequest<{ status: string }>(`/admin/users/${id}/status`, {
       method: 'PATCH',
       body: { status },
+    });
+  },
+  updateUserRole(id: number, role: User['role']) {
+    return apiRequest<User>(`/admin/users/${id}/role`, {
+      method: 'PATCH',
+      body: { role },
     });
   },
   listLeaves() {

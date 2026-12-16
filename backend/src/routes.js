@@ -9,6 +9,7 @@ import { authenticate, requireAdmin } from './middleware.js';
 import { createOpaqueToken, hashToken, signAccessToken } from './security.js';
 import { readPrivatePhoto, removePrivatePhoto, savePhoto } from './storage.js';
 import { broadcastEvent, consumeStreamTicket, issueStreamTicket, registerSseClient } from './realtime.js';
+import { addDays, eachDateInRange, getMonthGridRange, isWeekday, pickRotationUserId } from './rotation.js';
 import {
   createAssistantSchema, dateSchema, idSchema, picketCheckOutSchema, registerSchema,
   schedulePayloadSchema, teachingCheckOutSchema, timeSchema, updateAssistantSchema,
@@ -169,7 +170,7 @@ async function makeScheduleQuery(userId, admin, type, filters) {
       TO_CHAR(s.start_time, 'HH24:MI') AS start_time, TO_CHAR(s.end_time, 'HH24:MI') AS end_time,
       s.room_name,
       STRING_AGG(DISTINCT members.name, ', ' ORDER BY members.name) AS people,
-      ${admin ? "ARRAY_AGG(DISTINCT members.id) FILTER (WHERE members.role = 'aslab' AND members.status = 'active')" : 'ARRAY[]::bigint[]'} AS assistant_ids,
+      ${admin ? "ARRAY_AGG(DISTINCT members.id) FILTER (WHERE members.status = 'active')" : 'ARRAY[]::bigint[]'} AS assistant_ids,
       mine.status AS assignment_status, a.session_status, a.arrival_status
     FROM ${tableName} s
     ${assignmentJoin}
@@ -223,7 +224,7 @@ apiRouter.post('/auth/refresh', asyncRoute(async (req, res) => {
   const nextRefreshToken = createOpaqueToken();
   const session = await inTransaction(async (connection) => {
     const [tokens] = await connection.execute(
-      `SELECT t.id AS token_id, t.user_id, u.nim, u.name, u.email, u.phone, u.division,
+      `SELECT t.id AS token_id, t.user_id, u.id AS id, u.nim, u.name, u.email, u.phone, u.division,
         u.role, u.status, u.avatar_url, u.created_at, u.auth_version
        FROM user_tokens t JOIN users u ON u.id = t.user_id
         WHERE t.token_hash = ? AND t.token_type = 'refresh' AND t.revoked_at IS NULL
@@ -380,6 +381,14 @@ apiRouter.patch('/me/password', asyncRoute(async (req, res) => {
 }));
 
 apiRouter.get('/dashboard', asyncRoute(async (req, res) => {
+  const todayRows = await query(`SELECT CURRENT_DATE::text AS today`);
+  const today = todayRows[0].today;
+  await inTransaction((connection) => syncRotationSchedules(
+    connection,
+    today,
+    addDays(today, 31),
+    { todayStr: today },
+  ));
   const [picket, teaching, announcements, picketRosterRows, utilities] = await Promise.all([
     makeScheduleQuery(req.user.id, req.user.role === 'admin', 'picket', { startDate: '2000-01-01', endDate: '2099-12-31' }),
     makeScheduleQuery(req.user.id, req.user.role === 'admin', 'teaching', { startDate: '2000-01-01', endDate: '2099-12-31' }),
@@ -401,8 +410,6 @@ apiRouter.get('/dashboard', asyncRoute(async (req, res) => {
     query(`SELECT id, title, description, url, category, sort_order, is_active, created_at, updated_at
       FROM utility_links WHERE is_active = TRUE ORDER BY sort_order ASC, id ASC`),
   ]);
-  const todayRows = await query(`SELECT CURRENT_DATE::text AS today`);
-  const today = todayRows[0].today;
   const currentSchedules = [...picket, ...teaching].filter((item) => item.date === today);
   const attendanceRows = await query(
     `SELECT COUNT(*) FILTER (WHERE kind = 'teaching' AND session_status = 'completed') AS teaching_sessions,
@@ -468,6 +475,570 @@ apiRouter.get('/dashboard', asyncRoute(async (req, res) => {
   });
 }));
 
+const WEEKDAY_LABELS = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat'];
+const PICKET_SHIFT_HOURS = 9.5;
+const mapStaffOption = (row) => ({
+  id: Number(row.id),
+  nim: row.nim,
+  name: row.name,
+  email: row.email,
+  division: row.division,
+  role: row.role,
+  avatarUrl: avatarMediaUrl(row.id, row.avatar_url),
+});
+
+async function getServerDateMeta(executor = query) {
+  const rows = typeof executor === 'function'
+    ? await executor(`SELECT CURRENT_DATE::text AS today, TO_CHAR(CURRENT_DATE, 'YYYY-MM') AS month`)
+    : (await executor.execute(`SELECT CURRENT_DATE::text AS today, TO_CHAR(CURRENT_DATE, 'YYYY-MM') AS month`))[0];
+  return rows[0];
+}
+
+async function syncRotationSchedules(connection, startDate, endDate, { todayStr, forceDate = null } = {}) {
+  if (endDate < startDate) return;
+  const [configs] = await connection.execute(
+    `SELECT room_name, start_date::text AS start_date, member_order
+     FROM picket_rotation_config WHERE id = 1 FOR UPDATE`,
+  );
+  const config = configs[0];
+  if (!config) return;
+
+  const [activeUserRows] = await connection.execute(
+    `SELECT id FROM users WHERE status = 'active' AND deleted_at IS NULL`,
+  );
+  const activeUserSet = new Set(activeUserRows.map((row) => Number(row.id)));
+  const rawOrder = Array.isArray(config.member_order) ? config.member_order.map(Number) : [];
+  const activeOrder = rawOrder.filter((id) => activeUserSet.has(id));
+
+  const [overrideRows] = await connection.execute(
+    `SELECT schedule_date::text AS schedule_date, user_id, room_name
+     FROM picket_rotation_overrides
+     WHERE schedule_date BETWEEN ? AND ?`,
+    [startDate, endDate],
+  );
+  const overridesByDate = new Map(overrideRows.map((row) => [row.schedule_date, row]));
+
+  const [scheduleRows] = await connection.execute(
+    `SELECT s.id, s.schedule_date::text AS schedule_date, s.room_name, s.deleted_at,
+       EXISTS(SELECT 1 FROM picket_attendances pa WHERE pa.picket_schedule_id = s.id) AS has_attendance,
+       EXISTS(
+         SELECT 1 FROM picket_schedule_assignments a
+         WHERE a.picket_schedule_id = s.id AND a.status <> 'scheduled'
+       ) AS has_locked_status,
+       EXISTS(
+         SELECT 1 FROM picket_schedule_assignments a
+         JOIN leave_requests l ON l.schedule_type = 'picket' AND l.assignment_id = a.id
+         WHERE a.picket_schedule_id = s.id AND l.status IN ('pending', 'approved')
+       ) AS has_leave,
+       EXISTS(
+         SELECT 1 FROM picket_schedule_assignments a
+         JOIN shift_swaps sw ON sw.schedule_type = 'picket'
+           AND (sw.requester_assignment_id = a.id OR sw.substitute_assignment_id = a.id)
+         WHERE a.picket_schedule_id = s.id
+           AND sw.status IN ('pending_substitute', 'pending_admin', 'approved')
+       ) AS has_swap
+     FROM picket_schedules s
+     WHERE s.schedule_date BETWEEN ? AND ?
+     ORDER BY s.id ASC`,
+    [startDate, endDate],
+  );
+
+  const schedulesByDate = new Map();
+  for (const row of scheduleRows) {
+    const list = schedulesByDate.get(row.schedule_date) || [];
+    list.push(row);
+    schedulesByDate.set(row.schedule_date, list);
+  }
+
+  const assignmentsByScheduleId = new Map();
+  if (scheduleRows.length) {
+    const placeholders = scheduleRows.map(() => '?').join(',');
+    const [assignmentRows] = await connection.execute(
+      `SELECT id, picket_schedule_id, user_id, status
+       FROM picket_schedule_assignments
+       WHERE picket_schedule_id IN (${placeholders})
+       ORDER BY id ASC`,
+      scheduleRows.map((row) => row.id),
+    );
+    for (const row of assignmentRows) {
+      const sid = Number(row.picket_schedule_id);
+      const list = assignmentsByScheduleId.get(sid) || [];
+      list.push(row);
+      assignmentsByScheduleId.set(sid, list);
+    }
+  }
+
+  for (const dateStr of eachDateInRange(startDate, endDate)) {
+    const isForce = forceDate === dateStr;
+    if (!isForce && dateStr < todayStr) continue;
+
+    const existingAll = schedulesByDate.get(dateStr) || [];
+    const existingActive = existingAll.filter((row) => !row.deleted_at);
+    const isLocked = existingActive.some(
+      (row) => row.has_attendance || row.has_locked_status || row.has_leave || row.has_swap,
+    );
+    if (isLocked) continue;
+
+    const override = overridesByDate.get(dateStr);
+    if (!override && !isForce && activeOrder.length === 0) continue;
+
+    const existingAssignmentCount = existingActive.reduce(
+      (sum, row) => sum + (assignmentsByScheduleId.get(Number(row.id)) || []).length,
+      0,
+    );
+    if (!override && !isForce && existingAssignmentCount > 1) continue;
+
+    let desiredUserId = null;
+    let desiredRoom = config.room_name;
+    if (override) {
+      desiredUserId = override.user_id && activeUserSet.has(Number(override.user_id))
+        ? Number(override.user_id)
+        : null;
+      desiredRoom = override.room_name || config.room_name;
+    } else if (activeOrder.length > 0 && isWeekday(dateStr)) {
+      desiredUserId = pickRotationUserId(dateStr, activeOrder, config.start_date);
+    }
+
+    if (desiredUserId === null) {
+      for (const row of existingActive) {
+        await connection.execute(`UPDATE picket_schedules SET deleted_at = NOW() WHERE id = ?`, [row.id]);
+      }
+      continue;
+    }
+
+    const targetRow = existingAll.find((row) => row.room_name === desiredRoom);
+    for (const row of existingActive) {
+      if (!targetRow || Number(row.id) !== Number(targetRow.id)) {
+        await connection.execute(`UPDATE picket_schedules SET deleted_at = NOW() WHERE id = ?`, [row.id]);
+      }
+    }
+
+    if (targetRow) {
+      if (targetRow.deleted_at) {
+        await connection.execute(`UPDATE picket_schedules SET deleted_at = NULL WHERE id = ?`, [targetRow.id]);
+      }
+      const currentAssignments = assignmentsByScheduleId.get(Number(targetRow.id)) || [];
+      if (
+        currentAssignments.length !== 1 ||
+        Number(currentAssignments[0].user_id) !== desiredUserId ||
+        currentAssignments[0].status !== 'scheduled'
+      ) {
+        await connection.execute(`DELETE FROM picket_schedule_assignments WHERE picket_schedule_id = ?`, [targetRow.id]);
+        await connection.execute(
+          `INSERT INTO picket_schedule_assignments (picket_schedule_id, user_id, status) VALUES (?, ?, 'scheduled')`,
+          [targetRow.id, desiredUserId],
+        );
+      }
+    } else {
+      const [, inserted] = await connection.execute(
+        `INSERT INTO picket_schedules (schedule_date, start_time, end_time, room_name)
+         VALUES (?, '07:30:00', '17:00:00', ?)
+         ON CONFLICT (schedule_date, room_name) DO UPDATE SET deleted_at = NULL
+         RETURNING id`,
+        [dateStr, desiredRoom],
+      );
+      await connection.execute(
+        `DELETE FROM picket_schedule_assignments WHERE picket_schedule_id = ?`,
+        [inserted.insertId],
+      );
+      await connection.execute(
+        `INSERT INTO picket_schedule_assignments (picket_schedule_id, user_id, status) VALUES (?, ?, 'scheduled')`,
+        [inserted.insertId, desiredUserId],
+      );
+    }
+  }
+}
+
+async function buildRotationTemplatePayload() {
+  const [configRows, staffRows] = await Promise.all([
+    query(`SELECT room_name, start_date::text AS start_date, member_order FROM picket_rotation_config WHERE id = 1`),
+    query(`SELECT id, nim, name, email, division, role, avatar_url FROM users
+      WHERE status = 'active' AND deleted_at IS NULL ORDER BY name`),
+  ]);
+  const config = configRows[0] || { room_name: 'Lab Komputer', start_date: (await getServerDateMeta()).today, member_order: [] };
+  const staffOptions = staffRows.map(mapStaffOption);
+  const staffById = new Map(staffOptions.map((item) => [item.id, item]));
+  const rawOrder = Array.isArray(config.member_order) ? config.member_order.map(Number) : [];
+  const memberOrder = rawOrder.filter((id) => staffById.has(id));
+  const members = memberOrder.map((id) => staffById.get(id));
+  const previewWeek = WEEKDAY_LABELS.map((label, index) => ({
+    weekdayIndex: index + 1,
+    label,
+    user: members.length ? members[index % members.length] : null,
+  }));
+  return {
+    roomName: config.room_name,
+    startDate: config.start_date,
+    memberOrder,
+    members,
+    availableStaff: staffOptions,
+    previewWeek,
+  };
+}
+
+async function buildCalendarPayload(monthInput, currentUserId) {
+  const meta = await getServerDateMeta();
+  const month = monthInput || meta.month;
+  if (!/^\d{4}-\d{2}$/.test(month)) {
+    throw new HttpError(400, 'Format bulan harus YYYY-MM.', 'INVALID_MONTH');
+  }
+  const { monthStart, monthEnd, gridStart, gridEnd } = getMonthGridRange(month);
+  const todayStr = meta.today;
+  const maxSyncEnd = addDays(todayStr, 90);
+  const syncEnd = gridEnd > maxSyncEnd ? maxSyncEnd : gridEnd;
+  if (syncEnd >= todayStr) {
+    await inTransaction((connection) => syncRotationSchedules(connection, todayStr, syncEnd, { todayStr }));
+  }
+
+  const [configRows, allUsersRows, overrideRows, dbScheduleRows] = await Promise.all([
+    query(`SELECT room_name, start_date::text AS start_date, member_order FROM picket_rotation_config WHERE id = 1`),
+    query(`SELECT id, nim, name, email, division, role, status, avatar_url FROM users WHERE deleted_at IS NULL ORDER BY name`),
+    query(
+      `SELECT schedule_date::text AS schedule_date, user_id, room_name, reason
+       FROM picket_rotation_overrides WHERE schedule_date BETWEEN ? AND ?`,
+      [gridStart, gridEnd],
+    ),
+    query(
+      `SELECT s.id AS schedule_id, s.schedule_date::text AS schedule_date, s.room_name,
+         a.id AS assignment_id, a.user_id, a.status AS assignment_status,
+         pa.session_status, pa.arrival_status,
+         EXISTS(
+           SELECT 1 FROM leave_requests l
+           WHERE l.schedule_type = 'picket' AND l.assignment_id = a.id AND l.status = 'pending'
+         ) AS has_pending_leave,
+         EXISTS(
+           SELECT 1 FROM shift_swaps sw
+           WHERE sw.schedule_type = 'picket'
+             AND sw.status IN ('pending_substitute', 'pending_admin')
+             AND (sw.requester_assignment_id = a.id OR sw.substitute_assignment_id = a.id)
+         ) AS has_pending_swap
+       FROM picket_schedules s
+       LEFT JOIN picket_schedule_assignments a ON a.picket_schedule_id = s.id
+       LEFT JOIN picket_attendances pa ON pa.picket_schedule_id = s.id AND pa.user_id = a.user_id
+       WHERE s.schedule_date BETWEEN ? AND ? AND s.deleted_at IS NULL
+       ORDER BY s.schedule_date ASC, s.id ASC, a.id ASC`,
+      [gridStart, gridEnd],
+    ),
+  ]);
+
+  const config = configRows[0] || { room_name: 'Lab Komputer', start_date: todayStr, member_order: [] };
+  const allUsers = allUsersRows.map((row) => ({ ...mapStaffOption(row), status: row.status }));
+  const userById = new Map(allUsers.map((user) => [user.id, user]));
+  const activeStaff = allUsers.filter((user) => user.status === 'active');
+  const activeSet = new Set(activeStaff.map((user) => user.id));
+  const rawOrder = Array.isArray(config.member_order) ? config.member_order.map(Number) : [];
+  const activeOrder = rawOrder.filter((id) => activeSet.has(id));
+
+  const overridesByDate = new Map(overrideRows.map((row) => [row.schedule_date, row]));
+  const dbEntriesByDate = new Map();
+  for (const row of dbScheduleRows) {
+    const list = dbEntriesByDate.get(row.schedule_date) || [];
+    list.push(row);
+    dbEntriesByDate.set(row.schedule_date, list);
+  }
+
+  const weekdayDates = eachDateInRange(gridStart, gridEnd).filter(isWeekday);
+  const shiftCounts = new Map();
+  const days = weekdayDates.map((dateStr) => {
+    const override = overridesByDate.get(dateStr) || null;
+    const entries = (dbEntriesByDate.get(dateStr) || []).filter((entry) => entry.assignment_id);
+    const hasAttendance = entries.some((entry) => Boolean(entry.session_status));
+    const hasPendingRequest = entries.some((entry) => entry.has_pending_leave || entry.has_pending_swap);
+    const myEntry = entries.find((entry) => Number(entry.user_id) === Number(currentUserId));
+    const primaryEntry = myEntry || entries[0] || null;
+    const inMonth = dateStr.startsWith(month);
+
+    let userId = null;
+    let roomName = config.room_name;
+    let source = 'empty';
+    if (primaryEntry) {
+      userId = Number(primaryEntry.user_id);
+      roomName = primaryEntry.room_name;
+      source = hasAttendance ? 'attendance' : override ? 'override' : 'template';
+    } else if (override) {
+      userId = override.user_id ? Number(override.user_id) : null;
+      roomName = override.room_name || config.room_name;
+      source = userId ? 'override' : 'empty';
+    } else if (dateStr < todayStr && activeOrder.length > 0) {
+      userId = pickRotationUserId(dateStr, activeOrder, config.start_date);
+      source = userId ? 'template' : 'empty';
+    }
+
+    if (inMonth) {
+      if (entries.length) {
+        for (const entry of entries) {
+          const uid = Number(entry.user_id);
+          shiftCounts.set(uid, (shiftCounts.get(uid) || 0) + 1);
+        }
+      } else if (userId) {
+        shiftCounts.set(userId, (shiftCounts.get(userId) || 0) + 1);
+      }
+    }
+
+    const assignedUser = userId ? userById.get(userId) || null : null;
+    let lockedReason = null;
+    if (hasAttendance) {
+      lockedReason = 'Sudah ada absensi pada tanggal ini.';
+    } else if (hasPendingRequest) {
+      lockedReason = 'Terdapat pengajuan izin atau tukar jadwal yang masih menunggu keputusan.';
+    }
+
+    return {
+      date: dateStr,
+      dayNumber: Number(dateStr.slice(-2)),
+      inMonth,
+      isToday: dateStr === todayStr,
+      isPast: dateStr < todayStr,
+      source,
+      roomName,
+      reason: override?.reason || '',
+      isOverride: Boolean(override),
+      scheduleId: primaryEntry ? String(primaryEntry.schedule_id) : null,
+      assignmentId: myEntry ? String(myEntry.assignment_id) : (primaryEntry ? String(primaryEntry.assignment_id) : null),
+      userId,
+      userName: assignedUser?.name || null,
+      userEmail: assignedUser?.email || null,
+      userAvatarUrl: assignedUser?.avatarUrl || null,
+      extraUsersCount: Math.max(0, entries.length - 1),
+      sessionStatus: primaryEntry?.session_status || null,
+      arrivalStatus: primaryEntry?.arrival_status || null,
+      assignmentStatus: primaryEntry?.assignment_status || null,
+      hasAttendance,
+      lockedReason,
+    };
+  });
+
+  const monthDays = days.filter((day) => day.inMonth);
+  const assignedWeekdays = monthDays.filter((day) => day.userId !== null).length;
+  const staffIds = new Set([
+    ...activeStaff.map((staff) => staff.id),
+    ...Array.from(shiftCounts.keys()),
+  ]);
+  const staffStats = Array.from(staffIds)
+    .map((id) => {
+      const user = userById.get(id);
+      const shiftCount = shiftCounts.get(id) || 0;
+      return {
+        userId: id,
+        name: user?.name || `Asisten #${id}`,
+        email: user?.email || '',
+        division: user?.division || '',
+        role: user?.role || 'aslab',
+        avatarUrl: user?.avatarUrl || null,
+        shiftCount,
+        hours: Number((shiftCount * PICKET_SHIFT_HOURS).toFixed(1)),
+      };
+    })
+    .sort((a, b) => (b.shiftCount - a.shiftCount) || a.name.localeCompare(b.name));
+
+  return {
+    month,
+    today: todayStr,
+    monthStart,
+    monthEnd,
+    gridStart,
+    gridEnd,
+    template: {
+      roomName: config.room_name,
+      startDate: config.start_date,
+      memberOrder: activeOrder,
+    },
+    days,
+    workload: {
+      totalWeekdays: monthDays.length,
+      assignedWeekdays,
+      unassignedWeekdays: monthDays.length - assignedWeekdays,
+      hoursPerShift: PICKET_SHIFT_HOURS,
+      staffStats,
+    },
+    staffOptions: activeStaff.map(({ status: _status, ...rest }) => rest),
+  };
+}
+
+apiRouter.get('/schedules/rotation-template', asyncRoute(async (_req, res) => {
+  json(res, await buildRotationTemplatePayload());
+}));
+
+apiRouter.put('/schedules/rotation-template', requireAdmin, asyncRoute(async (req, res) => {
+  const input = validateBody(z.object({
+    roomName: z.string().trim().min(2, 'Nama ruangan minimal 2 karakter.').max(120),
+    startDate: dateSchema,
+    memberOrder: z.array(z.coerce.number().int().positive()).max(50),
+  }), req.body);
+
+  if (new Set(input.memberOrder).size !== input.memberOrder.length) {
+    throw new HttpError(400, 'Akun tidak boleh dimasukkan lebih dari sekali dalam urutan rotasi.', 'DUPLICATE_ROTATION_MEMBER');
+  }
+
+  await inTransaction(async (connection) => {
+    if (input.memberOrder.length) {
+      const placeholders = input.memberOrder.map(() => '?').join(',');
+      const [users] = await connection.execute(
+        `SELECT id FROM users WHERE id IN (${placeholders}) AND status = 'active' AND deleted_at IS NULL`,
+        input.memberOrder,
+      );
+      if (users.length !== input.memberOrder.length) {
+        throw new HttpError(400, 'Satu atau lebih akun tidak aktif atau tidak ditemukan.', 'INVALID_ROTATION_MEMBER');
+      }
+    }
+
+    await connection.execute(
+      `INSERT INTO picket_rotation_config (id, room_name, start_date, member_order, updated_by)
+       VALUES (
+         1,
+         ?,
+         ?,
+         (SELECT COALESCE(ARRAY_AGG(elem::bigint ORDER BY ord), '{}'::bigint[])
+          FROM jsonb_array_elements_text(?::jsonb) WITH ORDINALITY AS t(elem, ord)),
+         ?
+       )
+       ON CONFLICT (id) DO UPDATE SET
+         room_name = EXCLUDED.room_name,
+         start_date = EXCLUDED.start_date,
+         member_order = EXCLUDED.member_order,
+         updated_by = EXCLUDED.updated_by`,
+      [input.roomName, input.startDate, JSON.stringify(input.memberOrder), req.user.id],
+    );
+
+    const meta = await getServerDateMeta(connection);
+    await syncRotationSchedules(connection, meta.today, addDays(meta.today, 62), { todayStr: meta.today });
+  });
+
+  broadcastEvent('schedules');
+  json(res, await buildRotationTemplatePayload());
+}));
+
+apiRouter.get('/schedules/calendar', asyncRoute(async (req, res) => {
+  const monthParam = typeof req.query.month === 'string' && req.query.month.trim()
+    ? req.query.month.trim()
+    : undefined;
+  json(res, await buildCalendarPayload(monthParam, req.user.id));
+}));
+
+apiRouter.put('/schedules/calendar/:date', requireAdmin, asyncRoute(async (req, res) => {
+  const dateStr = dateSchema.parse(req.params.date);
+  if (!isWeekday(dateStr)) {
+    throw new HttpError(400, 'Jadwal piket hanya tersedia untuk hari Senin sampai Jumat.', 'WEEKEND_NOT_ALLOWED');
+  }
+  const input = validateBody(z.object({
+    userId: z.coerce.number().int().positive().nullable(),
+    reason: z.string().trim().max(255).optional().default(''),
+  }), req.body);
+
+  await inTransaction(async (connection) => {
+    if (input.userId !== null) {
+      const [users] = await connection.execute(
+        `SELECT id FROM users WHERE id = ? AND status = 'active' AND deleted_at IS NULL`,
+        [input.userId],
+      );
+      if (!users[0]) {
+        throw new HttpError(400, 'Akun petugas tidak aktif atau tidak ditemukan.', 'INVALID_ASSISTANT');
+      }
+    }
+
+    const [attendances] = await connection.execute(
+      `SELECT pa.id FROM picket_attendances pa
+       JOIN picket_schedules s ON s.id = pa.picket_schedule_id
+       WHERE s.schedule_date = ? AND s.deleted_at IS NULL
+       LIMIT 1`,
+      [dateStr],
+    );
+    if (attendances[0]) {
+      throw new HttpError(409, 'Tanggal ini sudah memiliki riwayat absensi dan tidak dapat diubah.', 'SCHEDULE_HAS_ATTENDANCE');
+    }
+
+    const [pendingRefs] = await connection.execute(
+      `SELECT l.id FROM leave_requests l
+       JOIN picket_schedule_assignments a ON a.id = l.assignment_id
+       JOIN picket_schedules s ON s.id = a.picket_schedule_id
+       WHERE l.schedule_type = 'picket' AND l.status = 'pending' AND s.schedule_date = ? AND s.deleted_at IS NULL
+       UNION ALL
+       SELECT sw.id FROM shift_swaps sw
+       JOIN picket_schedule_assignments a ON (a.id = sw.requester_assignment_id OR a.id = sw.substitute_assignment_id)
+       JOIN picket_schedules s ON s.id = a.picket_schedule_id
+       WHERE sw.schedule_type = 'picket' AND sw.status IN ('pending_substitute', 'pending_admin')
+         AND s.schedule_date = ? AND s.deleted_at IS NULL
+       LIMIT 1`,
+      [dateStr, dateStr],
+    );
+    if (pendingRefs[0]) {
+      throw new HttpError(409, 'Tanggal ini masih memiliki pengajuan izin atau tukar jadwal yang menunggu keputusan.', 'SCHEDULE_HAS_PENDING_REQUESTS');
+    }
+
+    await connection.execute(
+      `INSERT INTO picket_rotation_overrides (schedule_date, user_id, reason, updated_by)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT (schedule_date) DO UPDATE SET
+         user_id = EXCLUDED.user_id,
+         reason = EXCLUDED.reason,
+         updated_by = EXCLUDED.updated_by`,
+      [dateStr, input.userId, input.reason, req.user.id],
+    );
+
+    const meta = await getServerDateMeta(connection);
+    await syncRotationSchedules(connection, dateStr, dateStr, { todayStr: meta.today, forceDate: dateStr });
+  });
+
+  broadcastEvent('schedules');
+  json(res, {
+    date: dateStr,
+    userId: input.userId,
+    reason: input.reason,
+    message: input.userId ? 'Petugas piket tanggal ini berhasil diperbarui.' : 'Tanggal ini dikosongkan dari piket.',
+  });
+}));
+
+apiRouter.delete('/schedules/calendar/:date/override', requireAdmin, asyncRoute(async (req, res) => {
+  const dateStr = dateSchema.parse(req.params.date);
+  await inTransaction(async (connection) => {
+    const [attendances] = await connection.execute(
+      `SELECT pa.id FROM picket_attendances pa
+       JOIN picket_schedules s ON s.id = pa.picket_schedule_id
+       WHERE s.schedule_date = ? AND s.deleted_at IS NULL
+       LIMIT 1`,
+      [dateStr],
+    );
+    if (attendances[0]) {
+      throw new HttpError(409, 'Tanggal ini sudah memiliki riwayat absensi dan tidak dapat direset.', 'SCHEDULE_HAS_ATTENDANCE');
+    }
+
+    const [pendingRefs] = await connection.execute(
+      `SELECT l.id FROM leave_requests l
+       JOIN picket_schedule_assignments a ON a.id = l.assignment_id
+       JOIN picket_schedules s ON s.id = a.picket_schedule_id
+       WHERE l.schedule_type = 'picket' AND l.status = 'pending' AND s.schedule_date = ? AND s.deleted_at IS NULL
+       UNION ALL
+       SELECT sw.id FROM shift_swaps sw
+       JOIN picket_schedule_assignments a ON (a.id = sw.requester_assignment_id OR a.id = sw.substitute_assignment_id)
+       JOIN picket_schedules s ON s.id = a.picket_schedule_id
+       WHERE sw.schedule_type = 'picket' AND sw.status IN ('pending_substitute', 'pending_admin')
+         AND s.schedule_date = ? AND s.deleted_at IS NULL
+       LIMIT 1`,
+      [dateStr, dateStr],
+    );
+    if (pendingRefs[0]) {
+      throw new HttpError(409, 'Tanggal ini masih memiliki pengajuan izin atau tukar jadwal yang menunggu keputusan.', 'SCHEDULE_HAS_PENDING_REQUESTS');
+    }
+
+    await connection.execute(`DELETE FROM picket_rotation_overrides WHERE schedule_date = ?`, [dateStr]);
+    const meta = await getServerDateMeta(connection);
+    if (dateStr >= meta.today) {
+      await syncRotationSchedules(connection, dateStr, dateStr, { todayStr: meta.today, forceDate: dateStr });
+    } else {
+      await connection.execute(
+        `UPDATE picket_schedules s SET deleted_at = NOW()
+         WHERE s.schedule_date = ? AND s.deleted_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM picket_attendances pa WHERE pa.picket_schedule_id = s.id)
+           AND NOT EXISTS (SELECT 1 FROM picket_schedule_assignments a WHERE a.picket_schedule_id = s.id AND a.status <> 'scheduled')`,
+        [dateStr],
+      );
+    }
+  });
+
+  broadcastEvent('schedules');
+  json(res, { date: dateStr, message: 'Jadwal tanggal dikembalikan ke template urutan mingguan.' });
+}));
+
 apiRouter.get('/schedules', asyncRoute(async (req, res) => {
   const input = validateBody(z.object({
     kind: z.enum(['picket', 'teaching']).optional(),
@@ -477,6 +1048,16 @@ apiRouter.get('/schedules', asyncRoute(async (req, res) => {
   const filters = { startDate: input.startDate, endDate: input.endDate };
   if (filters.startDate && filters.endDate && filters.startDate > filters.endDate) {
     throw new HttpError(400, 'Tanggal awal harus sebelum tanggal akhir.', 'INVALID_DATE_RANGE');
+  }
+  if (!input.kind || input.kind === 'picket') {
+    const meta = await getServerDateMeta();
+    const maxSyncEnd = addDays(meta.today, 90);
+    const defaultSyncEnd = addDays(meta.today, 31);
+    const requestedEnd = filters.endDate && filters.endDate > defaultSyncEnd ? filters.endDate : defaultSyncEnd;
+    const syncEnd = requestedEnd > maxSyncEnd ? maxSyncEnd : requestedEnd;
+    if (syncEnd >= meta.today) {
+      await inTransaction((connection) => syncRotationSchedules(connection, meta.today, syncEnd, { todayStr: meta.today }));
+    }
   }
   const types = input.kind ? [input.kind] : ['picket', 'teaching'];
   const results = await Promise.all(types.map((type) => makeScheduleQuery(
@@ -497,7 +1078,7 @@ apiRouter.post('/schedules', requireAdmin, asyncRoute(async (req, res) => {
   const id = await inTransaction(async (connection) => {
     const placeholders = raw.assistantIds.map(() => '?').join(',');
     const [users] = await connection.execute(
-      `SELECT id FROM users WHERE id IN (${placeholders}) AND role = 'aslab' AND status = 'active' AND deleted_at IS NULL`,
+      `SELECT id FROM users WHERE id IN (${placeholders}) AND status = 'active' AND deleted_at IS NULL`,
       raw.assistantIds,
     );
     if (users.length !== raw.assistantIds.length) throw new HttpError(400, 'Satu atau lebih asisten tidak aktif.', 'INVALID_ASSISTANT');
@@ -558,7 +1139,7 @@ apiRouter.patch('/schedules/:kind/:id', requireAdmin, asyncRoute(async (req, res
 
     const placeholders = input.assistantIds.map(() => '?').join(',');
     const [users] = await connection.execute(
-      `SELECT id FROM users WHERE id IN (${placeholders}) AND role = 'aslab' AND status = 'active' AND deleted_at IS NULL`,
+      `SELECT id FROM users WHERE id IN (${placeholders}) AND status = 'active' AND deleted_at IS NULL`,
       input.assistantIds,
     );
     if (users.length !== input.assistantIds.length) {
@@ -827,15 +1408,9 @@ apiRouter.get('/utilities', asyncRoute(async (_req, res) => {
 }));
 
 apiRouter.get('/users/assistants', asyncRoute(async (_req, res) => {
-  const rows = await query(`SELECT id, nim, name, division, avatar_url FROM users
-    WHERE role = 'aslab' AND status = 'active' AND deleted_at IS NULL ORDER BY name`);
-  json(res, rows.map((row) => ({
-    id: Number(row.id),
-    nim: row.nim,
-    name: row.name,
-    division: row.division,
-    avatarUrl: avatarMediaUrl(row.id, row.avatar_url),
-  })));
+  const rows = await query(`SELECT id, nim, name, email, division, role, avatar_url FROM users
+    WHERE status = 'active' AND deleted_at IS NULL ORDER BY name`);
+  json(res, rows.map(mapStaffOption));
 }));
 
 apiRouter.post('/attendances/:kind/check-in', upload.single('photo'), asyncRoute(async (req, res) => {
@@ -1046,7 +1621,7 @@ apiRouter.post('/swaps', asyncRoute(async (req, res) => {
     query(`SELECT a.id FROM ${tables.assignments} a JOIN ${tables.schedules} s ON s.id = a.${tables.scheduleId}
       WHERE a.id = ? AND a.user_id = ? AND a.status = 'scheduled' AND s.deleted_at IS NULL
         AND (s.schedule_date + s.start_time) > CURRENT_TIMESTAMP`, [input.requesterAssignmentId, req.user.id]),
-    query(`SELECT id FROM users WHERE id = ? AND status = 'active' AND role = 'aslab' AND deleted_at IS NULL`, [input.substituteId]),
+    query(`SELECT id FROM users WHERE id = ? AND status = 'active' AND deleted_at IS NULL`, [input.substituteId]),
   ]);
   if (!requester[0]) throw new HttpError(404, 'Penugasan tidak ditemukan.', 'ASSIGNMENT_NOT_FOUND');
   if (!substitute[0]) throw new HttpError(404, 'Asisten pengganti tidak ditemukan.', 'SUBSTITUTE_NOT_FOUND');
@@ -1100,8 +1675,9 @@ apiRouter.get('/admin/users', requireAdmin, asyncRoute(async (req, res) => {
   const status = z.enum(['pending', 'active', 'inactive']).optional().parse(req.query.status);
   const rows = await query(
     `SELECT id, nim, name, email, phone, division, role, status, avatar_url, created_at
-     FROM users WHERE deleted_at IS NULL AND role = 'aslab' ${status ? 'AND status = ?' : ''}
-     ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, created_at DESC`,
+     FROM users WHERE deleted_at IS NULL ${status ? 'AND status = ?' : ''}
+     ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END,
+       CASE role WHEN 'admin' THEN 0 ELSE 1 END, created_at DESC`,
     status ? [status] : [],
   );
   json(res, rows.map(userPublic));
@@ -1125,14 +1701,25 @@ apiRouter.patch('/admin/users/:id', requireAdmin, asyncRoute(async (req, res) =>
   const passwordHash = input.password ? await bcrypt.hash(input.password, 12) : null;
   const user = await inTransaction(async (connection) => {
     const [existing] = await connection.execute(
-      `SELECT id FROM users WHERE id = ? AND role = 'aslab' AND deleted_at IS NULL FOR UPDATE`,
+      `SELECT id, role, status FROM users WHERE id = ? AND deleted_at IS NULL FOR UPDATE`,
       [id],
     );
-    if (!existing[0]) throw new HttpError(404, 'Akun asisten tidak ditemukan.', 'USER_NOT_FOUND');
+    if (!existing[0]) throw new HttpError(404, 'Akun pengguna tidak ditemukan.', 'USER_NOT_FOUND');
+    if (existing[0].role === 'admin' && input.status !== 'active') {
+      if (Number(existing[0].id) === Number(req.user.id)) {
+        throw new HttpError(400, 'Tidak dapat menonaktifkan akun sendiri.', 'CANNOT_DEACTIVATE_SELF');
+      }
+      const [admins] = await connection.execute(
+        `SELECT COUNT(*)::integer AS cnt FROM users WHERE role = 'admin' AND status = 'active' AND deleted_at IS NULL`,
+      );
+      if (Number(admins[0].cnt) <= 1) {
+        throw new HttpError(400, 'Minimal harus ada satu admin aktif.', 'LAST_ADMIN_REQUIRED');
+      }
+    }
     const [rows] = await connection.execute(
       `UPDATE users SET nim = ?, name = ?, email = ?, phone = ?, division = ?,
         status = ?, password_hash = COALESCE(?, password_hash), auth_version = auth_version + 1
-       WHERE id = ? AND role = 'aslab' AND deleted_at IS NULL
+       WHERE id = ? AND deleted_at IS NULL
        RETURNING id, nim, name, email, phone, division, role, status, avatar_url, created_at`,
       [input.nim, input.name, input.email, input.phone, input.division, input.status, passwordHash, id],
     );
@@ -1150,10 +1737,21 @@ apiRouter.delete('/admin/users/:id', requireAdmin, asyncRoute(async (req, res) =
   const id = idSchema.parse(req.params.id);
   await inTransaction(async (connection) => {
     const [users] = await connection.execute(
-      `SELECT id FROM users WHERE id = ? AND role = 'aslab' AND deleted_at IS NULL FOR UPDATE`,
+      `SELECT id, role, status FROM users WHERE id = ? AND deleted_at IS NULL FOR UPDATE`,
       [id],
     );
-    if (!users[0]) throw new HttpError(404, 'Akun asisten tidak ditemukan.', 'USER_NOT_FOUND');
+    if (!users[0]) throw new HttpError(404, 'Akun pengguna tidak ditemukan.', 'USER_NOT_FOUND');
+    if (Number(users[0].id) === Number(req.user.id)) {
+      throw new HttpError(400, 'Tidak dapat menghapus akun sendiri.', 'CANNOT_DELETE_SELF');
+    }
+    if (users[0].role === 'admin' && users[0].status === 'active') {
+      const [admins] = await connection.execute(
+        `SELECT COUNT(*)::integer AS cnt FROM users WHERE role = 'admin' AND status = 'active' AND deleted_at IS NULL`,
+      );
+      if (Number(admins[0].cnt) <= 1) {
+        throw new HttpError(400, 'Minimal harus ada satu admin aktif.', 'LAST_ADMIN_REQUIRED');
+      }
+    }
     await connection.execute(
       `UPDATE users SET status = 'inactive', deleted_at = NOW(), auth_version = auth_version + 1 WHERE id = ?`,
       [id],
@@ -1164,7 +1762,43 @@ apiRouter.delete('/admin/users/:id', requireAdmin, asyncRoute(async (req, res) =
     );
   });
   broadcastEvent('users');
-  json(res, { message: 'Akun asisten dihapus dan sesi aktif telah dicabut.' });
+  json(res, { message: 'Akun pengguna dihapus dan sesi aktif telah dicabut.' });
+}));
+
+apiRouter.patch('/admin/users/:id/role', requireAdmin, asyncRoute(async (req, res) => {
+  const id = idSchema.parse(req.params.id);
+  const { role } = validateBody(z.object({ role: z.enum(['aslab', 'admin']) }), req.body);
+  const updated = await inTransaction(async (connection) => {
+    const [existing] = await connection.execute(
+      `SELECT id, role, status FROM users WHERE id = ? AND deleted_at IS NULL FOR UPDATE`,
+      [id],
+    );
+    if (!existing[0]) {
+      throw new HttpError(404, 'Akun pengguna tidak ditemukan.', 'USER_NOT_FOUND');
+    }
+    if (role === 'admin' && existing[0].status !== 'active') {
+      throw new HttpError(400, 'Hanya akun berstatus aktif yang dapat dijadikan admin.', 'USER_NOT_ACTIVE');
+    }
+    if (Number(existing[0].id) === Number(req.user.id) && role !== 'admin') {
+      throw new HttpError(400, 'Tidak dapat mencabut peran admin dari akun sendiri.', 'CANNOT_DEMOTE_SELF');
+    }
+    if (existing[0].role === 'admin' && role === 'aslab') {
+      const [admins] = await connection.execute(
+        `SELECT COUNT(*)::integer AS cnt FROM users WHERE role = 'admin' AND status = 'active' AND deleted_at IS NULL`,
+      );
+      if (Number(admins[0].cnt) <= 1) {
+        throw new HttpError(400, 'Minimal harus ada satu admin aktif.', 'LAST_ADMIN_REQUIRED');
+      }
+    }
+    const [rows] = await connection.execute(
+      `UPDATE users SET role = ? WHERE id = ? AND deleted_at IS NULL
+       RETURNING id, nim, name, email, phone, division, role, status, avatar_url, created_at`,
+      [role, id],
+    );
+    return rows[0];
+  });
+  broadcastEvent('users');
+  json(res, userPublic(updated));
 }));
 
 apiRouter.patch('/admin/users/:id/status', requireAdmin, asyncRoute(async (req, res) => {

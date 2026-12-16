@@ -104,8 +104,83 @@ export type AssistantOption = {
   id: number;
   nim: string;
   name: string;
+  email?: string;
   division: string;
+  role?: UserRole | string;
   avatarUrl?: string | null;
+};
+
+export type CalendarDay = {
+  date: string;
+  dayNumber: number;
+  inMonth: boolean;
+  isToday: boolean;
+  isPast: boolean;
+  source: 'attendance' | 'override' | 'template' | 'empty';
+  roomName: string;
+  reason: string;
+  isOverride: boolean;
+  scheduleId: string | null;
+  assignmentId: string | null;
+  userId: number | null;
+  userName: string | null;
+  userEmail: string | null;
+  userAvatarUrl: string | null;
+  extraUsersCount: number;
+  sessionStatus: 'in_progress' | 'completed' | 'incomplete' | null;
+  arrivalStatus: 'on_time' | 'late' | null;
+  assignmentStatus: string | null;
+  hasAttendance: boolean;
+  lockedReason: string | null;
+};
+
+export type WorkloadItem = {
+  userId: number;
+  name: string;
+  email: string;
+  division: string;
+  role: UserRole | string;
+  avatarUrl: string | null;
+  shiftCount: number;
+  hours: number;
+};
+
+export type CalendarResponse = {
+  month: string;
+  today: string;
+  monthStart: string;
+  monthEnd: string;
+  gridStart: string;
+  gridEnd: string;
+  template: {
+    roomName: string;
+    startDate: string;
+    memberOrder: number[];
+  };
+  days: CalendarDay[];
+  workload: {
+    totalWeekdays: number;
+    assignedWeekdays: number;
+    unassignedWeekdays: number;
+    hoursPerShift: number;
+    staffStats: WorkloadItem[];
+  };
+  staffOptions: AssistantOption[];
+};
+
+export type RotationPreviewSlot = {
+  weekdayIndex: number;
+  label: string;
+  user: AssistantOption | null;
+};
+
+export type RotationTemplateResponse = {
+  roomName: string;
+  startDate: string;
+  memberOrder: number[];
+  members: AssistantOption[];
+  availableStaff: AssistantOption[];
+  previewWeek: RotationPreviewSlot[];
 };
 
 export type ApiPicketChecklist = {

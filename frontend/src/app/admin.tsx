@@ -324,6 +324,43 @@ export default function AdminScreen() {
     );
   };
 
+  const toggleAssistantRole = (assistant: User) => {
+    const nextRole = assistant.role === 'admin' ? 'aslab' : 'admin';
+    showAlert(
+      nextRole === 'admin' ? 'Berikan akses admin?' : 'Cabut akses admin?',
+      nextRole === 'admin'
+        ? `${assistant.name} akan mendapatkan hak akses yang setara dengan admin, termasuk mengatur Weekly Template dan akun.`
+        : `${assistant.name} akan dikembalikan ke peran asisten biasa.`,
+      [
+        { text: 'Batal', style: 'cancel' },
+        {
+          text: nextRole === 'admin' ? 'Jadikan Admin' : 'Cabut Admin',
+          onPress: async () => {
+            setBusyKey(`role-${assistant.id}`);
+            try {
+              await adminApi.updateUserRole(assistant.id, nextRole);
+              bumpDataVersion();
+              await loadAdminData(true);
+              showAlert(
+                'Berhasil',
+                nextRole === 'admin'
+                  ? `${assistant.name} sekarang memiliki akses admin.`
+                  : `Akses admin ${assistant.name} telah dicabut.`,
+              );
+            } catch (err) {
+              showAlert(
+                'Gagal mengubah peran',
+                err instanceof ApiError ? err.message : 'Terjadi kesalahan.',
+              );
+            } finally {
+              setBusyKey(null);
+            }
+          },
+        },
+      ],
+    );
+  };
+
   const handleLogout = async () => {
     await logout();
     router.replace('/login');
@@ -745,6 +782,7 @@ export default function AdminScreen() {
         eyebrow="AKSES KOORDINATOR"
         title="Administrasi Lab"
         subtitle="Kelola akun, jadwal, pengumuman, dan pengaturan laboratorium."
+        onBack={() => router.replace('/(tabs)')}
         action={<AppButton compact variant="outline" title="Keluar" onPress={() => void handleLogout()} />}
       />
 
@@ -916,18 +954,29 @@ export default function AdminScreen() {
                 <View key={assistant.id} style={styles.request}>
                   <View style={styles.assistantRowHeader}>
                     <Text style={styles.requestTitle}>{assistant.name}</Text>
-                    <Text
-                      style={[
-                        styles.assistantStatus,
-                        assistant.status === 'active' && styles.assistantStatusActive,
-                        assistant.status === 'pending' && styles.assistantStatusPending,
-                      ]}>
-                      {assistant.status === 'active'
-                        ? 'Aktif'
-                        : assistant.status === 'pending'
-                          ? 'Menunggu'
-                          : 'Nonaktif'}
-                    </Text>
+                    <View style={styles.assistantBadges}>
+                      <View style={[styles.roleBadge, assistant.role === 'admin' && styles.roleBadgeAdmin]}>
+                        <Text
+                          style={[
+                            styles.roleBadgeText,
+                            assistant.role === 'admin' && styles.roleBadgeTextAdmin,
+                          ]}>
+                          {assistant.role === 'admin' ? 'Admin' : 'Asisten'}
+                        </Text>
+                      </View>
+                      <Text
+                        style={[
+                          styles.assistantStatus,
+                          assistant.status === 'active' && styles.assistantStatusActive,
+                          assistant.status === 'pending' && styles.assistantStatusPending,
+                        ]}>
+                        {assistant.status === 'active'
+                          ? 'Aktif'
+                          : assistant.status === 'pending'
+                            ? 'Menunggu'
+                            : 'Nonaktif'}
+                      </Text>
+                    </View>
                   </View>
                   <Text style={styles.requestDetail}>
                     NIM {assistant.nim} · {assistant.division}
@@ -942,13 +991,31 @@ export default function AdminScreen() {
                       title="Edit"
                       onPress={() => startEditAssistant(assistant)}
                     />
-                    <AppButton
-                      compact
-                      variant="danger"
-                      title={busyKey === `assistant-${assistant.id}` ? 'Menghapus...' : 'Hapus'}
-                      disabled={busyKey === `assistant-${assistant.id}`}
-                      onPress={() => removeAssistant(assistant)}
-                    />
+                    {(assistant.role !== 'admin' && assistant.status === 'active') ||
+                    (assistant.role === 'admin' && assistant.id !== user?.id) ? (
+                      <AppButton
+                        compact
+                        variant="outline"
+                        title={
+                          busyKey === `role-${assistant.id}`
+                            ? 'Memproses...'
+                            : assistant.role === 'admin'
+                              ? 'Cabut Admin'
+                              : 'Jadikan Admin'
+                        }
+                        disabled={busyKey === `role-${assistant.id}`}
+                        onPress={() => toggleAssistantRole(assistant)}
+                      />
+                    ) : null}
+                    {assistant.id !== user?.id ? (
+                      <AppButton
+                        compact
+                        variant="danger"
+                        title={busyKey === `assistant-${assistant.id}` ? 'Menghapus...' : 'Hapus'}
+                        disabled={busyKey === `assistant-${assistant.id}`}
+                        onPress={() => removeAssistant(assistant)}
+                      />
+                    ) : null}
                   </View>
                 </View>
               ))
@@ -1544,10 +1611,25 @@ const styles = StyleSheet.create({
   requestTitle: { color: '#48566B', fontSize: 12, fontWeight: '700' },
   requestDetail: { color: colors.muted, fontSize: 11, lineHeight: 16 },
   assistantRowHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  assistantBadges: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  roleBadge: {
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: '#F3F6FA',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  roleBadgeAdmin: {
+    borderColor: '#D6CCF7',
+    backgroundColor: colors.purpleSoft,
+  },
+  roleBadgeText: { color: colors.muted, fontSize: 10, fontWeight: '700' },
+  roleBadgeTextAdmin: { color: colors.purple },
   assistantStatus: { color: colors.muted, fontSize: 10, fontWeight: '700' },
   assistantStatusActive: { color: colors.greenDark },
   assistantStatusPending: { color: '#A56A0A' },
-  actions: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
   photoToggle: { alignSelf: 'flex-start', paddingVertical: 4 },
   photoToggleText: { color: colors.greenDark, fontSize: 11, fontWeight: '700' },
   proofPhoto: { width: '100%', height: 190, borderRadius: 10, backgroundColor: '#EEF2F4' },
