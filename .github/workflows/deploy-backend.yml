@@ -50,6 +50,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify backend health check
+        working-directory: backend
         run: |
           $healthy = $false
           for ($i = 1; $i -le 20; $i++) {
