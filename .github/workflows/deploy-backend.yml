@@ -38,7 +38,7 @@ jobs:
         run: |
           docker compose -p labassist build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          docker compose -p labassist run --rm -T --no-deps --entrypoint sh backend -c "node --check src/server.js && node --check src/app.js && node --check src/routes.js && node --input-type=module -e \"await import('./src/app.js'); await import('./src/jobs.js'); process.exit(0);\""
+          docker compose -p labassist run --rm -T --no-deps backend node scripts/smoke-check.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Start backend container
