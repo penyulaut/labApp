@@ -5,7 +5,14 @@ import nodemailer from 'nodemailer';
 import { z } from 'zod';
 import { execute, inTransaction, query } from './db.js';
 import { asyncRoute, HttpError } from './errors.js';
-import { authenticate, requireAdmin } from './middleware.js';
+import { authenticate, requireAnyPermission, requirePermission } from './middleware.js';
+import {
+  ALL_PERMISSIONS,
+  getEffectivePermissions,
+  hasPermission,
+  isSuperAdmin,
+  resolveRolePresetPayload,
+} from './permissions.js';
 import { createOpaqueToken, hashToken, signAccessToken } from './security.js';
 import { readPrivatePhoto, removePrivatePhoto, savePhoto } from './storage.js';
 import { broadcastEvent, consumeStreamTicket, issueStreamTicket, registerSseClient } from './realtime.js';
@@ -33,18 +40,27 @@ const json = (res, data, status = 200) => res.status(status).json({ data });
 const avatarMediaUrl = (userId, avatarPath) => (
   avatarPath ? `/api/media/avatars/${userId}?v=${encodeURIComponent(avatarPath)}` : null
 );
-const userPublic = (user) => ({
-  id: Number(user.id),
-  nim: user.nim,
-  name: user.name,
-  email: user.email,
-  phone: user.phone,
-  division: user.division,
-  role: user.role,
-  status: user.status,
-  avatarUrl: avatarMediaUrl(user.id, user.avatar_url),
-  createdAt: user.created_at,
-});
+const userPublic = (user) => {
+  const superAdmin = isSuperAdmin(user);
+  const preset = superAdmin
+    ? 'superadmin'
+    : (user.role_preset || (user.role === 'admin' ? 'ketua' : 'aslab'));
+  return {
+    id: Number(user.id),
+    nim: user.nim,
+    name: user.name,
+    email: user.email,
+    phone: user.phone,
+    division: user.division,
+    role: user.role,
+    status: user.status,
+    isSuperAdmin: superAdmin,
+    rolePreset: preset,
+    permissions: getEffectivePermissions(user),
+    avatarUrl: avatarMediaUrl(user.id, user.avatar_url),
+    createdAt: user.created_at,
+  };
+};
 const utilityUrlSchema = z.string().trim().min(8).max(1000).refine((value) => {
   try {
     const parsed = new URL(value);
@@ -203,7 +219,8 @@ apiRouter.post('/auth/login', asyncRoute(async (req, res) => {
     password: z.string().min(1).max(72),
   }), req.body);
   const rows = await query(
-    `SELECT id, nim, name, email, phone, division, role, status, avatar_url, password_hash, created_at, auth_version
+    `SELECT id, nim, name, email, phone, division, role, status, avatar_url, password_hash, created_at, auth_version,
+       is_superadmin, role_preset, permissions
      FROM users WHERE (nim = ? OR email = ?) AND deleted_at IS NULL LIMIT 1`,
     [input.identity, input.identity.toLowerCase()],
   );
@@ -225,7 +242,8 @@ apiRouter.post('/auth/refresh', asyncRoute(async (req, res) => {
   const session = await inTransaction(async (connection) => {
     const [tokens] = await connection.execute(
       `SELECT t.id AS token_id, t.user_id, u.id AS id, u.nim, u.name, u.email, u.phone, u.division,
-        u.role, u.status, u.avatar_url, u.created_at, u.auth_version
+        u.role, u.status, u.avatar_url, u.created_at, u.auth_version,
+        u.is_superadmin, u.role_preset, u.permissions
        FROM user_tokens t JOIN users u ON u.id = t.user_id
         WHERE t.token_hash = ? AND t.token_type = 'refresh' AND t.revoked_at IS NULL
          AND t.expires_at > NOW() AND u.status = 'active' AND u.deleted_at IS NULL
@@ -337,7 +355,7 @@ apiRouter.post('/me/avatar', upload.single('photo'), asyncRoute(async (req, res)
   try {
     const updatedRows = await query(
       `UPDATE users SET avatar_url = ? WHERE id = ?
-       RETURNING id, nim, name, email, phone, division, role, status, avatar_url, created_at`,
+       RETURNING id, nim, name, email, phone, division, role, status, avatar_url, created_at, is_superadmin, role_preset, permissions`,
       [photoPath, req.user.id],
     );
     if (previousPath && previousPath !== photoPath) {
@@ -356,7 +374,7 @@ apiRouter.delete('/me/avatar', asyncRoute(async (req, res) => {
   const previousPath = previousRows[0]?.avatar_url || null;
   const updatedRows = await query(
     `UPDATE users SET avatar_url = NULL WHERE id = ?
-     RETURNING id, nim, name, email, phone, division, role, status, avatar_url, created_at`,
+     RETURNING id, nim, name, email, phone, division, role, status, avatar_url, created_at, is_superadmin, role_preset, permissions`,
     [req.user.id],
   );
   if (previousPath) {
@@ -389,9 +407,10 @@ apiRouter.get('/dashboard', asyncRoute(async (req, res) => {
     addDays(today, 31),
     { todayStr: today },
   ));
+  const canManageSchedules = hasPermission(req.user, 'manage_schedules');
   const [picket, teaching, announcements, picketRosterRows, utilities] = await Promise.all([
-    makeScheduleQuery(req.user.id, req.user.role === 'admin', 'picket', { startDate: '2000-01-01', endDate: '2099-12-31' }),
-    makeScheduleQuery(req.user.id, req.user.role === 'admin', 'teaching', { startDate: '2000-01-01', endDate: '2099-12-31' }),
+    makeScheduleQuery(req.user.id, canManageSchedules, 'picket', { startDate: '2000-01-01', endDate: '2099-12-31' }),
+    makeScheduleQuery(req.user.id, canManageSchedules, 'teaching', { startDate: '2000-01-01', endDate: '2099-12-31' }),
     query(`SELECT a.id, a.title, a.content, a.created_at, u.id AS author_id, u.name AS author_name, u.role AS author_role, u.avatar_url AS author_avatar_url,
         (SELECT COUNT(*)::integer FROM announcement_comments c WHERE c.announcement_id = a.id AND c.deleted_at IS NULL) AS comment_count
       FROM announcements a JOIN users u ON u.id = a.created_by
@@ -859,7 +878,7 @@ apiRouter.get('/schedules/rotation-template', asyncRoute(async (_req, res) => {
   json(res, await buildRotationTemplatePayload());
 }));
 
-apiRouter.put('/schedules/rotation-template', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.put('/schedules/rotation-template', requirePermission('manage_schedules'), asyncRoute(async (req, res) => {
   const input = validateBody(z.object({
     roomName: z.string().trim().min(2, 'Nama ruangan minimal 2 karakter.').max(120),
     startDate: dateSchema,
@@ -915,7 +934,7 @@ apiRouter.get('/schedules/calendar', asyncRoute(async (req, res) => {
   json(res, await buildCalendarPayload(monthParam, req.user.id));
 }));
 
-apiRouter.put('/schedules/calendar/:date', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.put('/schedules/calendar/:date', requirePermission('manage_schedules'), asyncRoute(async (req, res) => {
   const dateStr = dateSchema.parse(req.params.date);
   if (!isWeekday(dateStr)) {
     throw new HttpError(400, 'Jadwal piket hanya tersedia untuk hari Senin sampai Jumat.', 'WEEKEND_NOT_ALLOWED');
@@ -988,7 +1007,7 @@ apiRouter.put('/schedules/calendar/:date', requireAdmin, asyncRoute(async (req, 
   });
 }));
 
-apiRouter.delete('/schedules/calendar/:date/override', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.delete('/schedules/calendar/:date/override', requirePermission('manage_schedules'), asyncRoute(async (req, res) => {
   const dateStr = dateSchema.parse(req.params.date);
   await inTransaction(async (connection) => {
     const [attendances] = await connection.execute(
@@ -1062,14 +1081,14 @@ apiRouter.get('/schedules', asyncRoute(async (req, res) => {
   const types = input.kind ? [input.kind] : ['picket', 'teaching'];
   const results = await Promise.all(types.map((type) => makeScheduleQuery(
     req.user.id,
-    req.user.role === 'admin',
+    hasPermission(req.user, 'manage_schedules'),
     type,
     filters,
   )));
   json(res, results.flat().sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`)));
 }));
 
-apiRouter.post('/schedules', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.post('/schedules', requirePermission('manage_schedules'), asyncRoute(async (req, res) => {
   const raw = validateBody(schedulePayloadSchema, req.body);
   if (new Set(raw.assistantIds).size !== raw.assistantIds.length) {
     throw new HttpError(400, 'Asisten tidak boleh dipilih lebih dari sekali.', 'DUPLICATE_ASSISTANT');
@@ -1109,7 +1128,7 @@ apiRouter.post('/schedules', requireAdmin, asyncRoute(async (req, res) => {
   json(res, { id: String(id), message: 'Jadwal berhasil dibuat.' }, 201);
 }));
 
-apiRouter.patch('/schedules/:kind/:id', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.patch('/schedules/:kind/:id', requirePermission('manage_schedules'), asyncRoute(async (req, res) => {
   const kind = z.enum(['picket', 'teaching']).parse(req.params.kind);
   const id = idSchema.parse(req.params.id);
   const input = validateBody(schedulePayloadSchema, req.body);
@@ -1221,7 +1240,7 @@ apiRouter.patch('/schedules/:kind/:id', requireAdmin, asyncRoute(async (req, res
   json(res, { id: String(id), message: 'Jadwal berhasil diperbarui.' });
 }));
 
-apiRouter.delete('/schedules/:kind/:id', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.delete('/schedules/:kind/:id', requirePermission('manage_schedules'), asyncRoute(async (req, res) => {
   const kind = z.enum(['picket', 'teaching']).parse(req.params.kind);
   const id = idSchema.parse(req.params.id);
   const tables = scheduleTypeMap[kind];
@@ -1314,7 +1333,7 @@ apiRouter.get('/announcements', asyncRoute(async (_req, res) => {
   })));
 }));
 
-apiRouter.post('/announcements', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.post('/announcements', requirePermission('manage_announcements'), asyncRoute(async (req, res) => {
   const input = validateBody(z.object({
     title: z.string().trim().min(3).max(180),
     content: z.string().trim().min(5).max(10000),
@@ -1324,7 +1343,7 @@ apiRouter.post('/announcements', requireAdmin, asyncRoute(async (req, res) => {
   json(res, { id: String(rows[0].id), ...input }, 201);
 }));
 
-apiRouter.delete('/announcements/:id', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.delete('/announcements/:id', requirePermission('manage_announcements'), asyncRoute(async (req, res) => {
   const [, result] = await execute(`UPDATE announcements SET is_active = FALSE WHERE id = ? AND is_active = TRUE`, [idSchema.parse(req.params.id)]);
   if (!result.affectedRows) throw new HttpError(404, 'Pengumuman tidak ditemukan.', 'ANNOUNCEMENT_NOT_FOUND');
   broadcastEvent('announcements');
@@ -1391,7 +1410,7 @@ apiRouter.delete('/announcements/:id/comments/:commentId', asyncRoute(async (req
     [commentId, announcementId],
   );
   if (!rows[0]) throw new HttpError(404, 'Komentar tidak ditemukan.', 'COMMENT_NOT_FOUND');
-  if (req.user.role !== 'admin' && Number(rows[0].user_id) !== Number(req.user.id)) {
+  if (!hasPermission(req.user, 'manage_announcements') && Number(rows[0].user_id) !== Number(req.user.id)) {
     throw new HttpError(403, 'Anda tidak dapat menghapus komentar orang lain.', 'FORBIDDEN');
   }
   await execute(`UPDATE announcement_comments SET deleted_at = NOW() WHERE id = ?`, [commentId]);
@@ -1505,7 +1524,7 @@ apiRouter.get('/attendances', asyncRoute(async (req, res) => {
     const tables = scheduleTypeMap[kind];
     const dateColumn = kind === 'picket' ? 'p.check_in_time' : 't.check_in_time';
     const condition = [];
-    const params = [req.user.role === 'admin' ? 1 : 0, req.user.id];
+    const params = [hasPermission(req.user, 'manage_settings') ? 1 : 0, req.user.id];
     if (filters.month) { condition.push(`EXTRACT(MONTH FROM ${dateColumn} AT TIME ZONE 'Asia/Jakarta') = ?`); params.push(filters.month); }
     if (filters.year) { condition.push(`EXTRACT(YEAR FROM ${dateColumn} AT TIME ZONE 'Asia/Jakarta') = ?`); params.push(filters.year); }
     const detail = kind === 'picket'
@@ -1536,7 +1555,7 @@ apiRouter.get('/attendances', asyncRoute(async (req, res) => {
 }));
 
 apiRouter.get('/stats', asyncRoute(async (req, res) => {
-  const allUsers = req.user.role === 'admin' ? 1 : 0;
+  const allUsers = hasPermission(req.user, 'manage_settings') ? 1 : 0;
   const userId = req.user.id;
   const rows = await query(
     `SELECT
@@ -1650,7 +1669,7 @@ apiRouter.get('/swaps', asyncRoute(async (req, res) => {
     FROM shift_swaps sw JOIN users requester ON requester.id = sw.requester_id
     JOIN users substitute ON substitute.id = sw.substitute_id
     WHERE (? = 1 OR sw.requester_id = ? OR sw.substitute_id = ?)
-    ORDER BY sw.created_at DESC`, [req.user.role === 'admin' ? 1 : 0, req.user.id, req.user.id]);
+    ORDER BY sw.created_at DESC`, [hasPermission(req.user, 'manage_approvals') ? 1 : 0, req.user.id, req.user.id]);
   json(res, rows.map((row) => ({
     id: String(row.id), requesterId: Number(row.requester_id), substituteId: Number(row.substitute_id),
     scheduleType: row.schedule_type, requesterAssignmentId: String(row.requester_assignment_id),
@@ -1671,56 +1690,68 @@ apiRouter.patch('/swaps/:id/substitute-decision', asyncRoute(async (req, res) =>
   json(res, { status: approve ? 'pending_admin' : 'rejected' });
 }));
 
-apiRouter.get('/admin/users', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.get('/admin/users', requireAnyPermission(['manage_accounts', 'manage_roles']), asyncRoute(async (req, res) => {
   const status = z.enum(['pending', 'active', 'inactive']).optional().parse(req.query.status);
   const rows = await query(
-    `SELECT id, nim, name, email, phone, division, role, status, avatar_url, created_at
+    `SELECT id, nim, name, email, phone, division, role, status, avatar_url, created_at,
+       is_superadmin, role_preset, permissions
      FROM users WHERE deleted_at IS NULL ${status ? 'AND status = ?' : ''}
      ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END,
-       CASE role WHEN 'admin' THEN 0 ELSE 1 END, created_at DESC`,
+       CASE WHEN is_superadmin THEN 0 WHEN role = 'admin' OR cardinality(permissions) > 0 THEN 1 ELSE 2 END,
+       created_at DESC`,
     status ? [status] : [],
   );
   json(res, rows.map(userPublic));
 }));
 
-apiRouter.post('/admin/users', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.post('/admin/users', requirePermission('manage_accounts'), asyncRoute(async (req, res) => {
   const input = validateBody(createAssistantSchema, req.body);
   const passwordHash = await bcrypt.hash(input.password, 12);
   const rows = await query(
     `INSERT INTO users (nim, name, email, password_hash, phone, division, role, status)
-     VALUES (?, ?, ?, ?, ?, ?, 'aslab', ?) RETURNING id, nim, name, email, phone, division, role, status, avatar_url, created_at`,
+     VALUES (?, ?, ?, ?, ?, ?, 'aslab', ?)
+     RETURNING id, nim, name, email, phone, division, role, status, avatar_url, created_at, is_superadmin, role_preset, permissions`,
     [input.nim, input.name, input.email, passwordHash, input.phone, input.division, input.status],
   );
   broadcastEvent('users');
   json(res, userPublic(rows[0]), 201);
 }));
 
-apiRouter.patch('/admin/users/:id', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.patch('/admin/users/:id', requirePermission('manage_accounts'), asyncRoute(async (req, res) => {
   const input = validateBody(updateAssistantSchema, req.body);
   const id = idSchema.parse(req.params.id);
   const passwordHash = input.password ? await bcrypt.hash(input.password, 12) : null;
   const user = await inTransaction(async (connection) => {
     const [existing] = await connection.execute(
-      `SELECT id, role, status FROM users WHERE id = ? AND deleted_at IS NULL FOR UPDATE`,
+      `SELECT id, email, role, status, is_superadmin, role_preset, permissions
+       FROM users WHERE id = ? AND deleted_at IS NULL FOR UPDATE`,
       [id],
     );
     if (!existing[0]) throw new HttpError(404, 'Akun pengguna tidak ditemukan.', 'USER_NOT_FOUND');
+    if (isSuperAdmin(existing[0]) && input.status !== 'active') {
+      throw new HttpError(403, 'Akun Superadmin tidak dapat dinonaktifkan.', 'CANNOT_DEACTIVATE_SUPERADMIN');
+    }
+    if (isSuperAdmin(existing[0]) && !isSuperAdmin(req.user)) {
+      throw new HttpError(403, 'Hanya Superadmin yang dapat mengubah akun Superadmin.', 'FORBIDDEN');
+    }
     if (existing[0].role === 'admin' && input.status !== 'active') {
       if (Number(existing[0].id) === Number(req.user.id)) {
         throw new HttpError(400, 'Tidak dapat menonaktifkan akun sendiri.', 'CANNOT_DEACTIVATE_SELF');
       }
       const [admins] = await connection.execute(
-        `SELECT COUNT(*)::integer AS cnt FROM users WHERE role = 'admin' AND status = 'active' AND deleted_at IS NULL`,
+        `SELECT COUNT(*)::integer AS cnt FROM users
+         WHERE status = 'active' AND deleted_at IS NULL
+           AND (is_superadmin = TRUE OR role = 'admin' OR 'manage_roles' = ANY(permissions))`,
       );
       if (Number(admins[0].cnt) <= 1) {
-        throw new HttpError(400, 'Minimal harus ada satu admin aktif.', 'LAST_ADMIN_REQUIRED');
+        throw new HttpError(400, 'Minimal harus ada satu pengelola hak akses aktif.', 'LAST_ADMIN_REQUIRED');
       }
     }
     const [rows] = await connection.execute(
       `UPDATE users SET nim = ?, name = ?, email = ?, phone = ?, division = ?,
         status = ?, password_hash = COALESCE(?, password_hash), auth_version = auth_version + 1
        WHERE id = ? AND deleted_at IS NULL
-       RETURNING id, nim, name, email, phone, division, role, status, avatar_url, created_at`,
+       RETURNING id, nim, name, email, phone, division, role, status, avatar_url, created_at, is_superadmin, role_preset, permissions`,
       [input.nim, input.name, input.email, input.phone, input.division, input.status, passwordHash, id],
     );
     await connection.execute(
@@ -1733,23 +1764,29 @@ apiRouter.patch('/admin/users/:id', requireAdmin, asyncRoute(async (req, res) =>
   json(res, userPublic(user));
 }));
 
-apiRouter.delete('/admin/users/:id', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.delete('/admin/users/:id', requirePermission('manage_accounts'), asyncRoute(async (req, res) => {
   const id = idSchema.parse(req.params.id);
   await inTransaction(async (connection) => {
     const [users] = await connection.execute(
-      `SELECT id, role, status FROM users WHERE id = ? AND deleted_at IS NULL FOR UPDATE`,
+      `SELECT id, email, role, status, is_superadmin, permissions
+       FROM users WHERE id = ? AND deleted_at IS NULL FOR UPDATE`,
       [id],
     );
     if (!users[0]) throw new HttpError(404, 'Akun pengguna tidak ditemukan.', 'USER_NOT_FOUND');
+    if (isSuperAdmin(users[0])) {
+      throw new HttpError(403, 'Akun Superadmin tidak dapat dihapus.', 'CANNOT_DELETE_SUPERADMIN');
+    }
     if (Number(users[0].id) === Number(req.user.id)) {
       throw new HttpError(400, 'Tidak dapat menghapus akun sendiri.', 'CANNOT_DELETE_SELF');
     }
-    if (users[0].role === 'admin' && users[0].status === 'active') {
+    if (users[0].status === 'active' && (users[0].role === 'admin' || (Array.isArray(users[0].permissions) && users[0].permissions.includes('manage_roles')))) {
       const [admins] = await connection.execute(
-        `SELECT COUNT(*)::integer AS cnt FROM users WHERE role = 'admin' AND status = 'active' AND deleted_at IS NULL`,
+        `SELECT COUNT(*)::integer AS cnt FROM users
+         WHERE status = 'active' AND deleted_at IS NULL
+           AND (is_superadmin = TRUE OR role = 'admin' OR 'manage_roles' = ANY(permissions))`,
       );
       if (Number(admins[0].cnt) <= 1) {
-        throw new HttpError(400, 'Minimal harus ada satu admin aktif.', 'LAST_ADMIN_REQUIRED');
+        throw new HttpError(400, 'Minimal harus ada satu pengelola hak akses aktif.', 'LAST_ADMIN_REQUIRED');
       }
     }
     await connection.execute(
@@ -1765,35 +1802,60 @@ apiRouter.delete('/admin/users/:id', requireAdmin, asyncRoute(async (req, res) =
   json(res, { message: 'Akun pengguna dihapus dan sesi aktif telah dicabut.' });
 }));
 
-apiRouter.patch('/admin/users/:id/role', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.patch('/admin/users/:id/role', requirePermission('manage_roles'), asyncRoute(async (req, res) => {
   const id = idSchema.parse(req.params.id);
-  const { role } = validateBody(z.object({ role: z.enum(['aslab', 'admin']) }), req.body);
+  const input = validateBody(z.object({
+    rolePreset: z.enum(['aslab', 'ketua', 'wakil', 'afo', 'akademia', 'custom']).optional(),
+    permissions: z.array(z.enum(ALL_PERMISSIONS)).optional(),
+    role: z.enum(['aslab', 'admin']).optional(),
+  }).refine(
+    (data) => Boolean(data.rolePreset) || Boolean(data.role),
+    'rolePreset atau role wajib diisi.',
+  ), req.body);
+
+  const resolved = resolveRolePresetPayload(input);
   const updated = await inTransaction(async (connection) => {
     const [existing] = await connection.execute(
-      `SELECT id, role, status FROM users WHERE id = ? AND deleted_at IS NULL FOR UPDATE`,
+      `SELECT id, email, role, status, is_superadmin, role_preset, permissions
+       FROM users WHERE id = ? AND deleted_at IS NULL FOR UPDATE`,
       [id],
     );
     if (!existing[0]) {
       throw new HttpError(404, 'Akun pengguna tidak ditemukan.', 'USER_NOT_FOUND');
     }
-    if (role === 'admin' && existing[0].status !== 'active') {
-      throw new HttpError(400, 'Hanya akun berstatus aktif yang dapat dijadikan admin.', 'USER_NOT_ACTIVE');
+    if (isSuperAdmin(existing[0])) {
+      throw new HttpError(403, 'Hak akses Superadmin tidak dapat diubah.', 'CANNOT_MODIFY_SUPERADMIN');
     }
-    if (Number(existing[0].id) === Number(req.user.id) && role !== 'admin') {
-      throw new HttpError(400, 'Tidak dapat mencabut peran admin dari akun sendiri.', 'CANNOT_DEMOTE_SELF');
+    if (resolved.permissions.length > 0 && existing[0].status !== 'active') {
+      throw new HttpError(400, 'Hanya akun berstatus aktif yang dapat diberi hak akses.', 'USER_NOT_ACTIVE');
     }
-    if (existing[0].role === 'admin' && role === 'aslab') {
+    if (Number(existing[0].id) === Number(req.user.id) && !resolved.permissions.includes('manage_roles')) {
+      throw new HttpError(400, 'Tidak dapat mencabut hak kelola peran dari akun sendiri.', 'CANNOT_DEMOTE_SELF');
+    }
+    const hadRoleManager = existing[0].role === 'admin'
+      || (Array.isArray(existing[0].permissions) && existing[0].permissions.includes('manage_roles'));
+    if (hadRoleManager && !resolved.permissions.includes('manage_roles')) {
       const [admins] = await connection.execute(
-        `SELECT COUNT(*)::integer AS cnt FROM users WHERE role = 'admin' AND status = 'active' AND deleted_at IS NULL`,
+        `SELECT COUNT(*)::integer AS cnt FROM users
+         WHERE status = 'active' AND deleted_at IS NULL
+           AND (is_superadmin = TRUE OR role = 'admin' OR 'manage_roles' = ANY(permissions))`,
       );
       if (Number(admins[0].cnt) <= 1) {
-        throw new HttpError(400, 'Minimal harus ada satu admin aktif.', 'LAST_ADMIN_REQUIRED');
+        throw new HttpError(400, 'Minimal harus ada satu pengelola hak akses aktif.', 'LAST_ADMIN_REQUIRED');
       }
     }
     const [rows] = await connection.execute(
-      `UPDATE users SET role = ? WHERE id = ? AND deleted_at IS NULL
-       RETURNING id, nim, name, email, phone, division, role, status, avatar_url, created_at`,
-      [role, id],
+      `UPDATE users
+       SET role = ?,
+           role_preset = ?,
+           permissions = (
+             SELECT COALESCE(ARRAY_AGG(elem::text ORDER BY ord), '{}'::text[])
+             FROM jsonb_array_elements_text(?::jsonb) WITH ORDINALITY AS t(elem, ord)
+           )
+       WHERE id = ? AND deleted_at IS NULL
+       RETURNING id, nim, name, email, phone, division, role, status, avatar_url, created_at,
+         is_superadmin, role_preset, permissions`,
+      [resolved.role, resolved.rolePreset, JSON.stringify(resolved.permissions), id],
     );
     return rows[0];
   });
@@ -1801,7 +1863,7 @@ apiRouter.patch('/admin/users/:id/role', requireAdmin, asyncRoute(async (req, re
   json(res, userPublic(updated));
 }));
 
-apiRouter.patch('/admin/users/:id/status', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.patch('/admin/users/:id/status', requirePermission('manage_accounts'), asyncRoute(async (req, res) => {
   const { status } = validateBody(z.object({ status: z.enum(['active', 'inactive']) }), req.body);
   const [, result] = await execute(
     `UPDATE users SET status = ? WHERE id = ? AND role = 'aslab' AND deleted_at IS NULL AND status = 'pending'`,
@@ -1812,7 +1874,7 @@ apiRouter.patch('/admin/users/:id/status', requireAdmin, asyncRoute(async (req, 
   json(res, { status });
 }));
 
-apiRouter.get('/admin/leaves', requireAdmin, asyncRoute(async (_req, res) => {
+apiRouter.get('/admin/leaves', requirePermission('manage_approvals'), asyncRoute(async (_req, res) => {
   const rows = await query(`SELECT l.id, l.user_id, u.name, l.schedule_type, l.assignment_id,
       l.leave_type, l.reason, l.status, l.created_at
     FROM leave_requests l JOIN users u ON u.id = l.user_id
@@ -1825,7 +1887,7 @@ apiRouter.get('/admin/leaves', requireAdmin, asyncRoute(async (_req, res) => {
   })));
 }));
 
-apiRouter.patch('/admin/leaves/:id/decision', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.patch('/admin/leaves/:id/decision', requirePermission('manage_approvals'), asyncRoute(async (req, res) => {
   const { approve } = validateBody(z.object({ approve: z.boolean() }), req.body);
   const status = approve ? 'approved' : 'rejected';
   await inTransaction(async (connection) => {
@@ -1841,7 +1903,7 @@ apiRouter.patch('/admin/leaves/:id/decision', requireAdmin, asyncRoute(async (re
   json(res, { status });
 }));
 
-apiRouter.get('/admin/swaps', requireAdmin, asyncRoute(async (_req, res) => {
+apiRouter.get('/admin/swaps', requirePermission('manage_approvals'), asyncRoute(async (_req, res) => {
   const rows = await query(`SELECT sw.id, sw.requester_id, requester.name AS requester_name, sw.substitute_id,
     substitute.name AS substitute_name, sw.schedule_type, sw.requester_assignment_id,
     sw.substitute_assignment_id, sw.reason, sw.status, sw.created_at
@@ -1857,7 +1919,7 @@ apiRouter.get('/admin/swaps', requireAdmin, asyncRoute(async (_req, res) => {
   })));
 }));
 
-apiRouter.patch('/admin/swaps/:id/decision', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.patch('/admin/swaps/:id/decision', requirePermission('manage_approvals'), asyncRoute(async (req, res) => {
   const { approve } = validateBody(z.object({ approve: z.boolean() }), req.body);
   const status = approve ? 'approved' : 'rejected';
   await inTransaction(async (connection) => {
@@ -1932,12 +1994,12 @@ apiRouter.patch('/admin/swaps/:id/decision', requireAdmin, asyncRoute(async (req
   json(res, { status });
 }));
 
-apiRouter.get('/admin/settings', requireAdmin, asyncRoute(async (_req, res) => {
+apiRouter.get('/admin/settings', requirePermission('manage_settings'), asyncRoute(async (_req, res) => {
   const rows = await query(`SELECT setting_key, setting_value, updated_at FROM app_settings ORDER BY setting_key`);
   json(res, Object.fromEntries(rows.map((row) => [row.setting_key, { value: row.setting_value, updatedAt: row.updated_at }])));
 }));
 
-apiRouter.patch('/admin/settings', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.patch('/admin/settings', requirePermission('manage_settings'), asyncRoute(async (req, res) => {
   const values = validateBody(z.object({
     picket_tolerance_minutes: z.coerce.number().int().min(0).max(180).optional(),
     teaching_tolerance_minutes: z.coerce.number().int().min(0).max(180).optional(),
@@ -1957,7 +2019,7 @@ apiRouter.patch('/admin/settings', requireAdmin, asyncRoute(async (req, res) => 
   json(res, values);
 }));
 
-apiRouter.get('/admin/utilities', requireAdmin, asyncRoute(async (_req, res) => {
+apiRouter.get('/admin/utilities', requirePermission('manage_utilities'), asyncRoute(async (_req, res) => {
   const rows = await query(
     `SELECT id, title, description, url, category, sort_order, is_active, created_at, updated_at
      FROM utility_links ORDER BY sort_order ASC, id ASC`,
@@ -1965,7 +2027,7 @@ apiRouter.get('/admin/utilities', requireAdmin, asyncRoute(async (_req, res) => 
   json(res, rows.map(mapUtilityLink));
 }));
 
-apiRouter.post('/admin/utilities', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.post('/admin/utilities', requirePermission('manage_utilities'), asyncRoute(async (req, res) => {
   const input = validateBody(z.object({
     title: z.string().trim().min(2, 'Judul minimal 2 karakter.').max(150),
     description: z.string().trim().max(500).optional().default(''),
@@ -1983,7 +2045,7 @@ apiRouter.post('/admin/utilities', requireAdmin, asyncRoute(async (req, res) => 
   json(res, mapUtilityLink(rows[0]), 201);
 }));
 
-apiRouter.patch('/admin/utilities/reorder', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.patch('/admin/utilities/reorder', requirePermission('manage_utilities'), asyncRoute(async (req, res) => {
   const { orderedIds } = validateBody(z.object({
     orderedIds: z.array(idSchema).min(1),
   }), req.body);
@@ -2002,7 +2064,7 @@ apiRouter.patch('/admin/utilities/reorder', requireAdmin, asyncRoute(async (req,
   json(res, { message: 'Urutan tautan utilitas diperbarui.' });
 }));
 
-apiRouter.patch('/admin/utilities/:id', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.patch('/admin/utilities/:id', requirePermission('manage_utilities'), asyncRoute(async (req, res) => {
   const id = idSchema.parse(req.params.id);
   const input = validateBody(z.object({
     title: z.string().trim().min(2, 'Judul minimal 2 karakter.').max(150).optional(),
@@ -2033,14 +2095,14 @@ apiRouter.patch('/admin/utilities/:id', requireAdmin, asyncRoute(async (req, res
   json(res, mapUtilityLink(rows[0]));
 }));
 
-apiRouter.delete('/admin/utilities/:id', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.delete('/admin/utilities/:id', requirePermission('manage_utilities'), asyncRoute(async (req, res) => {
   const [, result] = await execute(`DELETE FROM utility_links WHERE id = ?`, [idSchema.parse(req.params.id)]);
   if (!result.affectedRows) throw new HttpError(404, 'Tautan utilitas tidak ditemukan.', 'UTILITY_NOT_FOUND');
   broadcastEvent('utilities');
   json(res, { message: 'Tautan utilitas dihapus.' });
 }));
 
-apiRouter.get('/reports/attendance.csv', requireAdmin, asyncRoute(async (req, res) => {
+apiRouter.get('/reports/attendance.csv', requirePermission('manage_settings'), asyncRoute(async (req, res) => {
   const { month, year } = validateBody(z.object({
     month: z.coerce.number().int().min(1).max(12),
     year: z.coerce.number().int().min(2000).max(2200),
@@ -2084,7 +2146,7 @@ apiRouter.get('/media/attendance/:kind/:id/:side', asyncRoute(async (req, res) =
     [id],
   );
   if (!rows[0] || !rows[0].path) throw new HttpError(404, 'Foto tidak ditemukan.', 'MEDIA_NOT_FOUND');
-  if (req.user.role !== 'admin' && Number(rows[0].user_id) !== Number(req.user.id)) {
+  if (!hasPermission(req.user, 'manage_announcements') && Number(rows[0].user_id) !== Number(req.user.id)) {
     throw new HttpError(403, 'Anda tidak memiliki izin melihat foto ini.', 'FORBIDDEN');
   }
   const buffer = await readPrivatePhoto(rows[0].path);
@@ -2107,7 +2169,7 @@ apiRouter.get('/media/avatars/:userId', asyncRoute(async (req, res) => {
 apiRouter.get('/media/leaves/:id', asyncRoute(async (req, res) => {
   const rows = await query(`SELECT user_id, proof_photo_url AS path FROM leave_requests WHERE id = ?`, [idSchema.parse(req.params.id)]);
   if (!rows[0]) throw new HttpError(404, 'Foto bukti tidak ditemukan.', 'MEDIA_NOT_FOUND');
-  if (req.user.role !== 'admin' && Number(rows[0].user_id) !== Number(req.user.id)) {
+  if (!hasPermission(req.user, 'manage_announcements') && Number(rows[0].user_id) !== Number(req.user.id)) {
     throw new HttpError(403, 'Anda tidak memiliki izin melihat foto ini.', 'FORBIDDEN');
   }
   const buffer = await readPrivatePhoto(rows[0].path);

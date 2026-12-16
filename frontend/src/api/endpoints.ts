@@ -17,6 +17,8 @@ import {
   type DashboardResponse,
   type LeaveRequestItem,
   type LeaveType,
+  type PermissionKey,
+  type RolePreset,
   type RotationTemplateResponse,
   type SwapRequestItem,
   type User,
@@ -370,10 +372,16 @@ export const adminApi = {
       body: { status },
     });
   },
-  updateUserRole(id: number, role: User['role']) {
+  updateUserRole(
+    id: number,
+    payload: {
+      rolePreset: Exclude<RolePreset, 'superadmin'>;
+      permissions?: PermissionKey[];
+    },
+  ) {
     return apiRequest<User>(`/admin/users/${id}/role`, {
       method: 'PATCH',
-      body: { role },
+      body: payload,
     });
   },
   listLeaves() {

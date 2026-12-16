@@ -2,6 +2,22 @@ import type { PicketChecklistItemId } from '@/domain/labassist';
 
 export type UserRole = 'aslab' | 'admin';
 export type UserStatus = 'pending' | 'active' | 'inactive';
+export type PermissionKey =
+  | 'manage_schedules'
+  | 'manage_accounts'
+  | 'manage_announcements'
+  | 'manage_approvals'
+  | 'manage_utilities'
+  | 'manage_settings'
+  | 'manage_roles';
+export type RolePreset =
+  | 'superadmin'
+  | 'aslab'
+  | 'ketua'
+  | 'wakil'
+  | 'afo'
+  | 'akademia'
+  | 'custom';
 export type BackendScheduleKind = 'picket' | 'teaching';
 export type LeaveType = 'sick' | 'academic' | 'other';
 export type PillTone = 'green' | 'amber' | 'gray' | 'blue';
@@ -15,6 +31,9 @@ export type User = {
   division: string;
   role: UserRole;
   status: UserStatus;
+  isSuperAdmin?: boolean;
+  rolePreset?: RolePreset;
+  permissions?: PermissionKey[];
   avatarUrl?: string | null;
   createdAt: string;
 };

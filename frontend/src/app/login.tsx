@@ -6,6 +6,7 @@ import { ApiError } from '@/api/client';
 import { AppButton, Page, Panel, ScreenHeading, TextField } from '@/components/labassist-ui';
 import { colors } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
+import { hasAnyAdminAccess } from '@/domain/permissions';
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -25,7 +26,7 @@ export default function LoginScreen() {
     clearSessionNotice();
     try {
       const signedInUser = await login(identity.trim(), password);
-      router.replace(signedInUser.role === 'admin' ? '/admin' : '/(tabs)');
+      router.replace(hasAnyAdminAccess(signedInUser) && signedInUser.role === 'admin' ? '/admin' : '/(tabs)');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Gagal masuk ke server.');
     } finally {

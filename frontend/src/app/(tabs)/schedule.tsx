@@ -33,6 +33,7 @@ import {
   sortSchedulesByCompletion,
   toDateKey,
 } from '@/domain/labassist';
+import { hasPermission } from '@/domain/permissions';
 
 const TEACHING_DAYS = ['Semua', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];
 const GRID_WEEKDAYS = ['SEN', 'SEL', 'RAB', 'KAM', 'JUM'];
@@ -156,6 +157,8 @@ export default function ScheduleScreen() {
     );
   }, [items, teachingDay]);
 
+  const canManageSchedules = hasPermission(user, 'manage_schedules');
+
   const myPicketSchedules = useMemo(() => {
     const todayStr = calendar?.today || toDateKey(new Date());
     return sortSchedulesByCompletion(
@@ -163,10 +166,10 @@ export default function ScheduleScreen() {
         (item) =>
           item.kind === 'picket' &&
           item.date >= todayStr &&
-          (user?.role !== 'admin' || item.assistantIds.includes(user.id) || (user && item.people.includes(user.name))),
+          (!canManageSchedules || (user ? (item.assistantIds.includes(user.id) || item.people.includes(user.name)) : false)),
       ),
     ).slice(0, 6);
-  }, [calendar?.today, items, user]);
+  }, [calendar?.today, canManageSchedules, items, user]);
 
   const findOrBuildSchedule = (calDay: CalendarDay): ApiSchedule | null => {
     if (!calDay.scheduleId || !calDay.assignmentId) return null;
@@ -214,8 +217,11 @@ export default function ScheduleScreen() {
     });
   };
 
-  const isAdmin = user?.role === 'admin';
   const currentMonthStr = calendar?.today?.slice(0, 7) || toDateKey(new Date()).slice(0, 7);
+  const maxWorkloadShifts = useMemo(
+    () => Math.max(1, ...(calendar?.workload.staffStats.map((stat) => stat.shiftCount) || [1])),
+    [calendar?.workload.staffStats],
+  );
 
   return (
     <Page refreshing={refreshing} onRefresh={() => void loadScheduleData(true)}>
@@ -256,7 +262,7 @@ export default function ScheduleScreen() {
               <View style={styles.calendarHintCopy}>
                 <Text style={styles.calendarHintTitle}>Kalender Piket Bulanan</Text>
                 <Text style={styles.calendarHintSub}>
-                  {isAdmin
+                  {canManageSchedules
                     ? 'Ketuk tanggal untuk tukar atau atur petugas hari itu.'
                     : 'Ketuk tanggal untuk melihat detail petugas piket.'}
                 </Text>
@@ -417,6 +423,89 @@ export default function ScheduleScreen() {
             </Panel>
           ) : null}
 
+          {calendar ? (
+            <Panel style={styles.recapPanel}>
+              <View style={styles.recapHeader}>
+                <View style={styles.recapTitleGroup}>
+                  <Text style={styles.recapTitle}>
+                    Rekapan Piket · {formatMonthHeading(calendar.month)}
+                  </Text>
+                  <Text style={styles.recapSubtitle}>
+                    Jumlah hari piket tiap akun bulan ini. Ketuk nama untuk sorot kalender.
+                  </Text>
+                </View>
+                <View
+                  style={[
+                    styles.recapBadge,
+                    calendar.workload.unassignedWeekdays === 0 && styles.recapBadgeFull,
+                  ]}>
+                  <Text
+                    style={[
+                      styles.recapBadgeText,
+                      calendar.workload.unassignedWeekdays === 0 && styles.recapBadgeTextFull,
+                    ]}>
+                    {calendar.workload.assignedWeekdays}/{calendar.workload.totalWeekdays} hari
+                  </Text>
+                </View>
+              </View>
+
+              {calendar.workload.staffStats.length ? (
+                <View style={styles.recapList}>
+                  {calendar.workload.staffStats.map((stat) => {
+                    const palette = getUserBadgeColors(stat.userId);
+                    const pct =
+                      stat.shiftCount > 0
+                        ? Math.max(8, Math.round((stat.shiftCount / maxWorkloadShifts) * 100))
+                        : 0;
+                    const active = filterUserId === stat.userId;
+                    return (
+                      <Pressable
+                        key={stat.userId}
+                        accessibilityRole="button"
+                        onPress={() => setFilterUserId(active ? null : stat.userId)}
+                        style={[styles.recapRow, active && styles.recapRowActive]}>
+                        <View style={styles.recapStaffCol}>
+                          <MiniAvatar
+                            name={stat.name}
+                            userId={stat.userId}
+                            avatarUrl={stat.avatarUrl}
+                            size={24}
+                          />
+                          <View style={styles.recapNameWrap}>
+                            <Text style={styles.recapStaffName} numberOfLines={1}>
+                              {stat.name}
+                            </Text>
+                            <Text style={styles.recapStaffHours}>{stat.hours} jam</Text>
+                          </View>
+                        </View>
+                        <View style={styles.recapCountWrap}>
+                          <Text style={styles.recapDaysValue}>{stat.shiftCount} hari</Text>
+                          <View style={styles.recapBarTrack}>
+                            <View
+                              style={[
+                                styles.recapBarFill,
+                                { width: `${pct}%`, backgroundColor: palette.bar },
+                              ]}
+                            />
+                          </View>
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : (
+                <Text style={styles.recapSubtitle}>Belum ada petugas aktif untuk bulan ini.</Text>
+              )}
+
+              <Text style={styles.recapFooterText}>
+                Total hari kerja Senin–Jumat: {calendar.workload.totalWeekdays} hari
+                {calendar.workload.unassignedWeekdays > 0
+                  ? ` · Belum terisi: ${calendar.workload.unassignedWeekdays} hari`
+                  : ' · Semua hari kerja terisi'}
+              </Text>
+            </Panel>
+          ) : null}
+
           {myPicketSchedules.length ? (
             <View style={styles.mySection}>
               <Text style={styles.mySectionTitle}>Piket Saya Terdekat</Text>
@@ -553,7 +642,7 @@ export default function ScheduleScreen() {
       <DayAssignmentModal
         day={selectedDay}
         staffOptions={calendar?.staffOptions || []}
-        isAdmin={isAdmin}
+        isAdmin={canManageSchedules}
         currentUserId={user?.id}
         onClose={() => setSelectedDay(null)}
         onSaved={async () => {
@@ -567,7 +656,7 @@ export default function ScheduleScreen() {
       <WeeklyTemplateModal
         visible={templateOpen}
         calendar={calendar}
-        isAdmin={isAdmin}
+        isAdmin={canManageSchedules}
         activeFilterUserId={filterUserId}
         onSelectFilterUser={setFilterUserId}
         onClose={() => setTemplateOpen(false)}
@@ -819,6 +908,114 @@ const styles = StyleSheet.create({
     color: colors.muted,
     fontSize: 9,
     fontWeight: '700',
+  },
+  recapPanel: {
+    gap: 11,
+    padding: 14,
+  },
+  recapHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  recapTitleGroup: {
+    flex: 1,
+    gap: 2,
+  },
+  recapTitle: {
+    color: colors.ink,
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  recapSubtitle: {
+    color: colors.muted,
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  recapBadge: {
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#F3D2A2',
+    backgroundColor: colors.amberSoft,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  recapBadgeFull: {
+    borderColor: '#CBE6D8',
+    backgroundColor: colors.greenSoft,
+  },
+  recapBadgeText: {
+    color: colors.amber,
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  recapBadgeTextFull: {
+    color: colors.greenDark,
+  },
+  recapList: {
+    gap: 7,
+  },
+  recapRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: '#FAFBFD',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  recapRowActive: {
+    borderColor: colors.green,
+    backgroundColor: '#F1F8F5',
+  },
+  recapStaffCol: {
+    flex: 1.15,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minWidth: 0,
+  },
+  recapNameWrap: {
+    flex: 1,
+    minWidth: 0,
+  },
+  recapStaffName: {
+    color: colors.ink,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  recapStaffHours: {
+    color: colors.softMuted,
+    fontSize: 10,
+  },
+  recapCountWrap: {
+    flex: 0.85,
+    alignItems: 'flex-end',
+    gap: 4,
+  },
+  recapDaysValue: {
+    color: colors.ink,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  recapBarTrack: {
+    width: '100%',
+    height: 7,
+    borderRadius: 999,
+    backgroundColor: '#EAEFF5',
+    overflow: 'hidden',
+  },
+  recapBarFill: {
+    height: '100%',
+    borderRadius: 999,
+  },
+  recapFooterText: {
+    color: colors.softMuted,
+    fontSize: 10,
   },
   mySection: {
     gap: 10,
