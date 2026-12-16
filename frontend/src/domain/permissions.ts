@@ -6,6 +6,7 @@ export const ALL_PERMISSIONS: PermissionKey[] = [
   'manage_announcements',
   'manage_approvals',
   'manage_utilities',
+  'view_utility_responses',
   'manage_settings',
   'manage_roles',
 ];
@@ -18,7 +19,7 @@ export const PERMISSION_DEFINITIONS: {
   {
     key: 'manage_schedules',
     label: 'Kelola Jadwal & Piket',
-    description: 'Ubah Weekly Template, atur petugas piket harian, dan buat jadwal mengajar.',
+    description: 'Ubah Weekly Template, hari libur, atur piket harian, dan buat jadwal mengajar.',
   },
   {
     key: 'manage_accounts',
@@ -41,9 +42,14 @@ export const PERMISSION_DEFINITIONS: {
     description: 'Tambah, ubah, hapus, dan atur urutan tautan form pada Utilitas.',
   },
   {
+    key: 'view_utility_responses',
+    label: 'Lihat Link Response Utilitas',
+    description: 'Lihat dan atur tautan spreadsheet/hasil response form di kolom Utilitas.',
+  },
+  {
     key: 'manage_settings',
     label: 'Pengaturan & Laporan',
-    description: 'Ubah toleransi keterlambatan absensi dan lihat statistik/ekspor laporan.',
+    description: 'Ubah toleransi keterlambatan absensi dan lihat/ekspor rekap laporan.',
   },
   {
     key: 'manage_roles',
@@ -85,8 +91,8 @@ export const ROLE_PRESET_DEFINITIONS: {
   {
     preset: 'akademia',
     label: 'Akademia',
-    summary: 'Fokus manajemen jadwal piket bulanan, Weekly Template, dan jadwal mengajar.',
-    permissions: ['manage_schedules'],
+    summary: 'Kelola jadwal piket, persetujuan izin/tukar jadwal, tautan utilitas, dan pengaturan & laporan.',
+    permissions: ['manage_schedules', 'manage_approvals', 'manage_utilities', 'manage_settings'],
   },
   {
     preset: 'custom',
@@ -151,6 +157,8 @@ export function getPermissionShortLabel(permission: PermissionKey): string {
       return 'Izin/Tukar';
     case 'manage_utilities':
       return 'Utilitas';
+    case 'view_utility_responses':
+      return 'Response Form';
     case 'manage_settings':
       return 'Pengaturan';
     case 'manage_roles':

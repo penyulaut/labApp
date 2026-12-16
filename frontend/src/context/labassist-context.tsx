@@ -18,7 +18,9 @@ import {
   setAuthTokens,
   setOnUnauthorized,
 } from '@/api/client';
+import { API_BASE_URL } from '@/api/config';
 import { authApi } from '@/api/endpoints';
+import { unsubscribeWebPush } from '@/api/push';
 import { subscribeRealtime } from '@/api/realtime';
 import { getStoredUser, saveStoredUser } from '@/api/storage';
 import type { ApiSchedule, User } from '@/api/types';
@@ -52,6 +54,7 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
   const [selectedSchedule, setSelectedSchedule] = useState<ApiSchedule | null>(null);
   const [evidencePhoto, setEvidencePhoto] = useState<string | null>(null);
   const hasAuthenticatedSessionRef = useRef(false);
+  const sessionEpochRef = useRef(0);
 
   const clearSessionNotice = useCallback(() => {
     setSessionNotice(null);
@@ -78,12 +81,14 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
     });
 
     let active = true;
+    const startEpoch = sessionEpochRef.current;
     (async () => {
       try {
         const [stored, cachedUser] = await Promise.all([
           initAuthTokens(),
           getStoredUser(),
         ]);
+        if (!active || startEpoch !== sessionEpochRef.current) return;
         if (!stored.accessToken && !stored.refreshToken) {
           return;
         }
@@ -94,13 +99,15 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
           setIsHydrating(false);
         }
         const me = await authApi.me();
+        if (!active || startEpoch !== sessionEpochRef.current) return;
         await saveStoredUser(me);
-        if (active) {
+        if (active && startEpoch === sessionEpochRef.current) {
           hasAuthenticatedSessionRef.current = true;
           setUser(me);
           setAccessToken(getAccessToken());
         }
       } catch (err) {
+        if (!active || startEpoch !== sessionEpochRef.current) return;
         const isAuthFailure =
           err instanceof ApiError && (err.status === 401 || err.status === 403);
         if (isAuthFailure || !(await getStoredUser())) {
@@ -109,7 +116,7 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
           }
           hasAuthenticatedSessionRef.current = false;
           await clearAuthTokens();
-          if (active) {
+          if (active && startEpoch === sessionEpochRef.current) {
             setUser(null);
             setAccessToken(null);
           }
@@ -128,13 +135,22 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
   }, []);
 
   const login = useCallback(async (identity: string, password: string) => {
+    sessionEpochRef.current += 1;
+    const epoch = sessionEpochRef.current;
+    hasAuthenticatedSessionRef.current = false;
+    await clearAuthTokens();
     const session = await authApi.login({ identity: identity.trim(), password });
+    if (epoch !== sessionEpochRef.current) {
+      return session.user;
+    }
     await Promise.all([
       setAuthTokens(session.accessToken, session.refreshToken),
       saveStoredUser(session.user),
     ]);
     hasAuthenticatedSessionRef.current = true;
     setSessionNotice(null);
+    setSelectedSchedule(null);
+    setEvidencePhoto(null);
     setUser(session.user);
     setAccessToken(session.accessToken);
     setDataVersion((current) => current + 1);
@@ -142,28 +158,38 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
   }, []);
 
   const logout = useCallback(async () => {
-    const refreshToken = getRefreshToken();
+    sessionEpochRef.current += 1;
+    const prevAccess = getAccessToken();
+    const prevRefresh = getRefreshToken();
     hasAuthenticatedSessionRef.current = false;
     setSessionNotice(null);
-    try {
-      if (getAccessToken()) {
-        await authApi.logout(refreshToken);
-      }
-    } catch {
-      // Ignore network/token errors during logout; clear local session regardless.
-    } finally {
-      await clearAuthTokens();
-      setUser(null);
-      setAccessToken(null);
-      setSelectedSchedule(null);
-      setEvidencePhoto(null);
+    setUser(null);
+    setAccessToken(null);
+    setSelectedSchedule(null);
+    setEvidencePhoto(null);
+    setDataVersion(0);
+    await unsubscribeWebPush();
+    await clearAuthTokens();
+    if (prevAccess && prevRefresh) {
+      void fetch(`${API_BASE_URL}/auth/logout`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${prevAccess}`,
+        },
+        cache: 'no-store',
+        body: JSON.stringify({ refreshToken: prevRefresh }),
+      }).catch(() => {});
     }
   }, []);
 
   const refreshUser = useCallback(async () => {
+    const epoch = sessionEpochRef.current;
     try {
       const me = await authApi.me();
+      if (epoch !== sessionEpochRef.current) return null;
       await saveStoredUser(me);
+      if (epoch !== sessionEpochRef.current) return null;
       setUser(me);
       setAccessToken(getAccessToken());
       return me;

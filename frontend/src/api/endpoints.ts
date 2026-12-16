@@ -1,6 +1,6 @@
 import type { PicketCheckOutReport } from '@/domain/labassist';
 
-import { apiRequest } from './client';
+import { apiFetchBlob, apiRequest } from './client';
 import { appendPhotoToFormData } from './photo-upload';
 import {
   mapPicketChecklistToApi,
@@ -18,10 +18,12 @@ import {
   type LeaveRequestItem,
   type LeaveType,
   type PermissionKey,
+  type PicketHoliday,
   type RolePreset,
   type RotationTemplateResponse,
   type SwapRequestItem,
   type User,
+  type UtilityFormKind,
   type UtilityLink,
 } from './types';
 
@@ -156,6 +158,20 @@ export const scheduleApi = {
       { method: 'DELETE' },
     );
   },
+  listHolidays() {
+    return apiRequest<PicketHoliday[]>('/schedules/holidays');
+  },
+  createHoliday(payload: { title: string; startDate: string; endDate?: string }) {
+    return apiRequest<PicketHoliday>('/schedules/holidays', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+  deleteHoliday(id: string) {
+    return apiRequest<{ message: string }>(`/schedules/holidays/${id}`, {
+      method: 'DELETE',
+    });
+  },
   create(payload: CreateSchedulePayload) {
     return apiRequest<{ id: string; message: string }>('/schedules', {
       method: 'POST',
@@ -233,14 +249,23 @@ export const attendanceApi = {
       formData,
     });
   },
-  async checkOutPicket(scheduleId: string, photoUri: string, report: PicketCheckOutReport) {
+  async checkOutPicket(
+    scheduleId: string,
+    photoUri: string,
+    cleanlinessPhotoUri: string,
+    report: PicketCheckOutReport,
+  ) {
     const formData = new FormData();
     formData.append('scheduleId', scheduleId);
     formData.append('activityLog', report.activityLog.trim());
     formData.append('closingChecklist', JSON.stringify(mapPicketChecklistToApi(report.checklist)));
+    formData.append('hasTechnicalIssue', String(Boolean(report.hasTechnicalIssue)));
     formData.append('technicalIssueNotes', report.technicalIssues.trim());
+    formData.append('hasEquipmentLoan', String(Boolean(report.hasEquipmentLoan)));
+    formData.append('equipmentLoanNotes', report.equipmentLoanNotes.trim());
     formData.append('futureSuggestions', report.suggestions.trim());
     await appendPhotoToFormData(formData, 'photo', photoUri);
+    await appendPhotoToFormData(formData, 'cleanlinessPhoto', cleanlinessPhotoUri);
     return apiRequest<{ id: string; sessionStatus: string; idempotent?: boolean }>(
       '/attendances/picket/check-out',
       {
@@ -284,6 +309,32 @@ export const attendanceApi = {
       lateCount: number;
       incompleteCount: number;
     }>('/stats');
+  },
+  downloadCsv(params?: { month?: number; year?: number }) {
+    return apiFetchBlob('/reports/attendance.csv', params);
+  },
+};
+
+export const pushApi = {
+  getPublicKey() {
+    return apiRequest<{ publicKey: string }>('/push/public-key');
+  },
+  subscribe(payload: { endpoint: string; keys: { p256dh: string; auth: string } }) {
+    return apiRequest<{ subscribed: boolean }>('/push/subscribe', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+  unsubscribe(endpoint?: string) {
+    return apiRequest<{ subscribed: boolean }>('/push/subscribe', {
+      method: 'DELETE',
+      query: endpoint ? { endpoint } : undefined,
+    });
+  },
+  test() {
+    return apiRequest<{ sent: number; removed: number }>('/push/test', {
+      method: 'POST',
+    });
   },
 };
 
@@ -422,7 +473,9 @@ export const adminApi = {
   createUtility(input: {
     title: string;
     description?: string;
-    url: string;
+    url?: string;
+    responseUrl?: string;
+    formKind?: UtilityFormKind;
     category?: string;
     isActive?: boolean;
   }) {
@@ -437,6 +490,8 @@ export const adminApi = {
       title?: string;
       description?: string;
       url?: string;
+      responseUrl?: string;
+      formKind?: UtilityFormKind;
       category?: string;
       isActive?: boolean;
     },

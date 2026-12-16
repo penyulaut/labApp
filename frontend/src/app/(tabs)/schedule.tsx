@@ -21,6 +21,7 @@ import {
 import {
   DayAssignmentModal,
   getUserBadgeColors,
+  HolidayModal,
   MiniAvatar,
   WeeklyTemplateModal,
 } from '@/components/schedule-calendar-modals';
@@ -77,6 +78,7 @@ export default function ScheduleScreen() {
   const [error, setError] = useState('');
   const [selectedDay, setSelectedDay] = useState<CalendarDay | null>(null);
   const [templateOpen, setTemplateOpen] = useState(false);
+  const [holidayModalOpen, setHolidayModalOpen] = useState(false);
   const [filterUserId, setFilterUserId] = useState<number | null>(null);
 
   const loadScheduleData = useCallback(
@@ -161,15 +163,16 @@ export default function ScheduleScreen() {
 
   const myPicketSchedules = useMemo(() => {
     const todayStr = calendar?.today || toDateKey(new Date());
+    if (!user) return [];
     return sortSchedulesByCompletion(
       items.filter(
         (item) =>
           item.kind === 'picket' &&
           item.date >= todayStr &&
-          (!canManageSchedules || (user ? (item.assistantIds.includes(user.id) || item.people.includes(user.name)) : false)),
+          (item.assistantIds.includes(user.id) || item.people.includes(user.name)),
       ),
     ).slice(0, 6);
-  }, [calendar?.today, canManageSchedules, items, user]);
+  }, [calendar?.today, items, user]);
 
   const findOrBuildSchedule = (calDay: CalendarDay): ApiSchedule | null => {
     if (!calDay.scheduleId || !calDay.assignmentId) return null;
@@ -267,13 +270,22 @@ export default function ScheduleScreen() {
                     : 'Ketuk tanggal untuk melihat detail petugas piket.'}
                 </Text>
               </View>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => setTemplateOpen(true)}
-                style={styles.templateButton}>
-                <Text style={styles.templateButtonIcon}>📅</Text>
-                <Text style={styles.templateButtonText}>Weekly Template</Text>
-              </Pressable>
+              <View style={styles.calendarButtonsRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setHolidayModalOpen(true)}
+                  style={styles.templateButton}>
+                  <Text style={styles.templateButtonIcon}>🏖️</Text>
+                  <Text style={styles.templateButtonText}>Hari Libur</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setTemplateOpen(true)}
+                  style={styles.templateButton}>
+                  <Text style={styles.templateButtonIcon}>📅</Text>
+                  <Text style={styles.templateButtonText}>Weekly Template</Text>
+                </Pressable>
+              </View>
             </View>
 
             <View style={styles.monthNavRow}>
@@ -353,13 +365,14 @@ export default function ScheduleScreen() {
                     const checkedIn = cell.sessionStatus === 'in_progress';
 
                     return (
-                      <Pressable
+                        <Pressable
                         key={cell.date}
                         accessibilityRole="button"
                         onPress={() => setSelectedDay(cell)}
                         style={({ pressed }) => [
                           styles.dayCell,
                           !cell.inMonth && styles.dayCellOutMonth,
+                          cell.isHoliday && !cell.userId && styles.dayCellHoliday,
                           cell.isToday && styles.dayCellToday,
                           isMine && !cell.isToday && styles.dayCellMine,
                           dayIdx === 4 && styles.cellNoRightBorder,
@@ -406,6 +419,17 @@ export default function ScheduleScreen() {
                               style={[styles.staffPillName, { color: palette.text }]}>
                               {firstName}
                             </Text>
+                          </View>
+                        ) : cell.isHoliday ? (
+                          <View style={styles.holidayPill}>
+                            <Text numberOfLines={1} style={styles.holidayPillText}>
+                              Libur
+                            </Text>
+                            {cell.holidayTitle ? (
+                              <Text numberOfLines={1} style={styles.holidayTitleTiny}>
+                                {cell.holidayTitle}
+                              </Text>
+                            ) : null}
                           </View>
                         ) : (
                           <Text style={[styles.emptyCellText, isDimmed && { opacity: 0.3 }]}>
@@ -499,6 +523,9 @@ export default function ScheduleScreen() {
 
               <Text style={styles.recapFooterText}>
                 Total hari kerja Senin–Jumat: {calendar.workload.totalWeekdays} hari
+                {calendar.workload.holidayWeekdays
+                  ? ` · Libur: ${calendar.workload.holidayWeekdays} hari`
+                  : ''}
                 {calendar.workload.unassignedWeekdays > 0
                   ? ` · Belum terisi: ${calendar.workload.unassignedWeekdays} hari`
                   : ' · Semua hari kerja terisi'}
@@ -665,6 +692,18 @@ export default function ScheduleScreen() {
           await loadScheduleData(false, true);
         }}
       />
+
+      <HolidayModal
+        visible={holidayModalOpen}
+        holidays={calendar?.holidays || []}
+        today={calendar?.today || toDateKey(new Date())}
+        isAdmin={canManageSchedules}
+        onClose={() => setHolidayModalOpen(false)}
+        onSaved={async () => {
+          bumpDataVersion();
+          await loadScheduleData(false, true);
+        }}
+      />
     </Page>
   );
 }
@@ -704,6 +743,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#FAFBFD',
     paddingHorizontal: 11,
     paddingVertical: 8,
+  },
+  calendarButtonsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
   },
   templateButtonText: {
     color: colors.ink,
@@ -843,6 +887,28 @@ const styles = StyleSheet.create({
   },
   dayCellOutMonth: {
     backgroundColor: '#F8FAFC',
+  },
+  dayCellHoliday: {
+    backgroundColor: '#F3F7FD',
+  },
+  holidayPill: {
+    borderRadius: 7,
+    borderWidth: 1,
+    borderColor: '#C5D8F6',
+    backgroundColor: colors.blueSoft,
+    paddingHorizontal: 5,
+    paddingVertical: 3,
+    gap: 1,
+  },
+  holidayPillText: {
+    color: colors.blue,
+    fontSize: 9,
+    fontWeight: '800',
+  },
+  holidayTitleTiny: {
+    color: '#4F77B5',
+    fontSize: 8,
+    fontWeight: '600',
   },
   dayCellToday: {
     backgroundColor: '#FFFBEB',

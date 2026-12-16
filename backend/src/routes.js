@@ -9,6 +9,7 @@ import { authenticate, requireAnyPermission, requirePermission } from './middlew
 import {
   ALL_PERMISSIONS,
   getEffectivePermissions,
+  hasAnyPermission,
   hasPermission,
   isSuperAdmin,
   resolveRolePresetPayload,
@@ -16,7 +17,8 @@ import {
 import { createOpaqueToken, hashToken, signAccessToken } from './security.js';
 import { readPrivatePhoto, removePrivatePhoto, savePhoto } from './storage.js';
 import { broadcastEvent, consumeStreamTicket, issueStreamTicket, registerSseClient } from './realtime.js';
-import { addDays, eachDateInRange, getMonthGridRange, isWeekday, pickRotationUserId } from './rotation.js';
+import { getVapidPublicKey, sendPushToUsers } from './push.js';
+import { addDays, eachDateInRange, expandHolidayDates, getMonthGridRange, isWeekday, pickRotationUserId } from './rotation.js';
 import {
   createAssistantSchema, dateSchema, idSchema, picketCheckOutSchema, registerSchema,
   schedulePayloadSchema, teachingCheckOutSchema, timeSchema, updateAssistantSchema,
@@ -61,7 +63,8 @@ const userPublic = (user) => {
     createdAt: user.created_at,
   };
 };
-const utilityUrlSchema = z.string().trim().min(8).max(1000).refine((value) => {
+const optionalUtilityUrlSchema = z.string().trim().max(1000).refine((value) => {
+  if (!value) return true;
   try {
     const parsed = new URL(value);
     return parsed.protocol === 'http:' || parsed.protocol === 'https:';
@@ -69,11 +72,14 @@ const utilityUrlSchema = z.string().trim().min(8).max(1000).refine((value) => {
     return false;
   }
 }, 'URL harus diawali http:// atau https://.');
-const mapUtilityLink = (row) => ({
+const utilityFormKindSchema = z.enum(['general', 'technical_issue', 'equipment_loan']);
+const mapUtilityLink = (row, includeResponseUrl = false) => ({
   id: String(row.id),
   title: row.title,
   description: row.description || '',
-  url: row.url,
+  url: row.url || '',
+  responseUrl: includeResponseUrl ? (row.response_url || '') : null,
+  formKind: row.form_kind || 'general',
   category: row.category || 'Form',
   sortOrder: Number(row.sort_order),
   isActive: Boolean(row.is_active),
@@ -407,10 +413,10 @@ apiRouter.get('/dashboard', asyncRoute(async (req, res) => {
     addDays(today, 31),
     { todayStr: today },
   ));
-  const canManageSchedules = hasPermission(req.user, 'manage_schedules');
+  const canViewResponses = hasPermission(req.user, 'view_utility_responses');
   const [picket, teaching, announcements, picketRosterRows, utilities] = await Promise.all([
-    makeScheduleQuery(req.user.id, canManageSchedules, 'picket', { startDate: '2000-01-01', endDate: '2099-12-31' }),
-    makeScheduleQuery(req.user.id, canManageSchedules, 'teaching', { startDate: '2000-01-01', endDate: '2099-12-31' }),
+    makeScheduleQuery(req.user.id, false, 'picket', { startDate: '2000-01-01', endDate: '2099-12-31' }),
+    makeScheduleQuery(req.user.id, false, 'teaching', { startDate: '2000-01-01', endDate: '2099-12-31' }),
     query(`SELECT a.id, a.title, a.content, a.created_at, u.id AS author_id, u.name AS author_name, u.role AS author_role, u.avatar_url AS author_avatar_url,
         (SELECT COUNT(*)::integer FROM announcement_comments c WHERE c.announcement_id = a.id AND c.deleted_at IS NULL) AS comment_count
       FROM announcements a JOIN users u ON u.id = a.created_by
@@ -426,7 +432,7 @@ apiRouter.get('/dashboard', asyncRoute(async (req, res) => {
         AND a.status <> 'excused'
       GROUP BY s.id, s.room_name, s.start_time, s.end_time
       ORDER BY s.start_time, s.room_name`),
-    query(`SELECT id, title, description, url, category, sort_order, is_active, created_at, updated_at
+    query(`SELECT id, title, description, url, response_url, form_kind, category, sort_order, is_active, created_at, updated_at
       FROM utility_links WHERE is_active = TRUE ORDER BY sort_order ASC, id ASC`),
   ]);
   const currentSchedules = [...picket, ...teaching].filter((item) => item.date === today);
@@ -462,6 +468,11 @@ apiRouter.get('/dashboard', asyncRoute(async (req, res) => {
        AND check_in_time >= DATE_TRUNC('month', CURRENT_DATE)`,
     [req.user.id],
   );
+  const totalAssignments = Number(assignmentRows[0]?.total_assignments || 0);
+  const completedAssignments = Number(assignmentRows[0]?.completed_assignments || 0);
+  const attendancePercent = totalAssignments > 0
+    ? Math.round((completedAssignments / totalAssignments) * 100)
+    : 0;
   json(res, {
     today,
     schedules: currentSchedules,
@@ -473,12 +484,10 @@ apiRouter.get('/dashboard', asyncRoute(async (req, res) => {
       people: item.people,
     })),
     stats: {
-      picketHours: Math.round(Number(hoursRows[0].minutes) / 60 * 10) / 10,
-      teachingSessions: Number(attendanceRows[0].teaching_sessions || 0),
-      lateCount: Number(attendanceRows[0].late_count || 0),
-      attendancePercent: assignmentRows[0].total_assignments
-        ? Math.round(Number(assignmentRows[0].completed_assignments || 0) / Number(assignmentRows[0].total_assignments) * 100)
-        : 0,
+      picketHours: Math.round(Number(hoursRows[0]?.minutes || 0) / 60 * 10) / 10,
+      teachingSessions: Number(attendanceRows[0]?.teaching_sessions || 0),
+      lateCount: Number(attendanceRows[0]?.late_count || 0),
+      attendancePercent,
     },
     announcements: announcements.map((item) => ({
       id: String(item.id),
@@ -490,7 +499,7 @@ apiRouter.get('/dashboard', asyncRoute(async (req, res) => {
       authorAvatarUrl: avatarMediaUrl(item.author_id, item.author_avatar_url),
       commentCount: Number(item.comment_count || 0),
     })),
-    utilities: utilities.map(mapUtilityLink),
+    utilities: utilities.map((row) => mapUtilityLink(row, canViewResponses)),
   });
 }));
 
@@ -529,13 +538,21 @@ async function syncRotationSchedules(connection, startDate, endDate, { todayStr,
   const rawOrder = Array.isArray(config.member_order) ? config.member_order.map(Number) : [];
   const activeOrder = rawOrder.filter((id) => activeUserSet.has(id));
 
-  const [overrideRows] = await connection.execute(
-    `SELECT schedule_date::text AS schedule_date, user_id, room_name
-     FROM picket_rotation_overrides
-     WHERE schedule_date BETWEEN ? AND ?`,
-    [startDate, endDate],
-  );
+  const [overrideRows, holidayRows] = await Promise.all([
+    connection.execute(
+      `SELECT schedule_date::text AS schedule_date, user_id, room_name
+       FROM picket_rotation_overrides
+       WHERE schedule_date BETWEEN ? AND ?`,
+      [startDate, endDate],
+    ).then(([rows]) => rows),
+    connection.execute(
+      `SELECT id, title, start_date::text AS start_date, end_date::text AS end_date
+       FROM picket_holidays
+       ORDER BY start_date ASC, id ASC`,
+    ).then(([rows]) => rows),
+  ]);
   const overridesByDate = new Map(overrideRows.map((row) => [row.schedule_date, row]));
+  const holidaySet = expandHolidayDates(holidayRows);
 
   const [scheduleRows] = await connection.execute(
     `SELECT s.id, s.schedule_date::text AS schedule_date, s.room_name, s.deleted_at,
@@ -599,13 +616,14 @@ async function syncRotationSchedules(connection, startDate, endDate, { todayStr,
     if (isLocked) continue;
 
     const override = overridesByDate.get(dateStr);
-    if (!override && !isForce && activeOrder.length === 0) continue;
+    const isHoliday = holidaySet.has(dateStr);
+    if (!override && !isHoliday && !isForce && activeOrder.length === 0) continue;
 
     const existingAssignmentCount = existingActive.reduce(
       (sum, row) => sum + (assignmentsByScheduleId.get(Number(row.id)) || []).length,
       0,
     );
-    if (!override && !isForce && existingAssignmentCount > 1) continue;
+    if (!override && !isHoliday && !isForce && existingAssignmentCount > 1) continue;
 
     let desiredUserId = null;
     let desiredRoom = config.room_name;
@@ -614,8 +632,10 @@ async function syncRotationSchedules(connection, startDate, endDate, { todayStr,
         ? Number(override.user_id)
         : null;
       desiredRoom = override.room_name || config.room_name;
+    } else if (isHoliday) {
+      desiredUserId = null;
     } else if (activeOrder.length > 0 && isWeekday(dateStr)) {
-      desiredUserId = pickRotationUserId(dateStr, activeOrder, config.start_date);
+      desiredUserId = pickRotationUserId(dateStr, activeOrder, config.start_date, holidaySet);
     }
 
     if (desiredUserId === null) {
@@ -668,6 +688,13 @@ async function syncRotationSchedules(connection, startDate, endDate, { todayStr,
   }
 }
 
+export async function syncRotationSchedulesForDateRange(startDate, endDate) {
+  const meta = await getServerDateMeta();
+  return inTransaction((connection) =>
+    syncRotationSchedules(connection, startDate, endDate, { todayStr: meta.today }),
+  );
+}
+
 async function buildRotationTemplatePayload() {
   const [configRows, staffRows] = await Promise.all([
     query(`SELECT room_name, start_date::text AS start_date, member_order FROM picket_rotation_config WHERE id = 1`),
@@ -709,7 +736,7 @@ async function buildCalendarPayload(monthInput, currentUserId) {
     await inTransaction((connection) => syncRotationSchedules(connection, todayStr, syncEnd, { todayStr }));
   }
 
-  const [configRows, allUsersRows, overrideRows, dbScheduleRows] = await Promise.all([
+  const [configRows, allUsersRows, overrideRows, dbScheduleRows, holidayRows] = await Promise.all([
     query(`SELECT room_name, start_date::text AS start_date, member_order FROM picket_rotation_config WHERE id = 1`),
     query(`SELECT id, nim, name, email, division, role, status, avatar_url FROM users WHERE deleted_at IS NULL ORDER BY name`),
     query(
@@ -738,6 +765,10 @@ async function buildCalendarPayload(monthInput, currentUserId) {
        ORDER BY s.schedule_date ASC, s.id ASC, a.id ASC`,
       [gridStart, gridEnd],
     ),
+    query(
+      `SELECT id, title, start_date::text AS start_date, end_date::text AS end_date, created_at
+       FROM picket_holidays ORDER BY start_date ASC, id ASC`,
+    ),
   ]);
 
   const config = configRows[0] || { room_name: 'Lab Komputer', start_date: todayStr, member_order: [] };
@@ -749,6 +780,13 @@ async function buildCalendarPayload(monthInput, currentUserId) {
   const activeOrder = rawOrder.filter((id) => activeSet.has(id));
 
   const overridesByDate = new Map(overrideRows.map((row) => [row.schedule_date, row]));
+  const holidaySet = expandHolidayDates(holidayRows);
+  const holidayTitleByDate = new Map();
+  for (const h of holidayRows) {
+    for (const d of eachDateInRange(h.start_date, h.end_date)) {
+      if (!holidayTitleByDate.has(d)) holidayTitleByDate.set(d, h.title);
+    }
+  }
   const dbEntriesByDate = new Map();
   for (const row of dbScheduleRows) {
     const list = dbEntriesByDate.get(row.schedule_date) || [];
@@ -760,6 +798,8 @@ async function buildCalendarPayload(monthInput, currentUserId) {
   const shiftCounts = new Map();
   const days = weekdayDates.map((dateStr) => {
     const override = overridesByDate.get(dateStr) || null;
+    const holidayTitle = holidayTitleByDate.get(dateStr) || null;
+    const isHoliday = Boolean(holidayTitle);
     const entries = (dbEntriesByDate.get(dateStr) || []).filter((entry) => entry.assignment_id);
     const hasAttendance = entries.some((entry) => Boolean(entry.session_status));
     const hasPendingRequest = entries.some((entry) => entry.has_pending_leave || entry.has_pending_swap);
@@ -773,13 +813,16 @@ async function buildCalendarPayload(monthInput, currentUserId) {
     if (primaryEntry) {
       userId = Number(primaryEntry.user_id);
       roomName = primaryEntry.room_name;
-      source = hasAttendance ? 'attendance' : override ? 'override' : 'template';
+      source = hasAttendance ? 'attendance' : override ? 'override' : isHoliday ? 'holiday' : 'template';
     } else if (override) {
       userId = override.user_id ? Number(override.user_id) : null;
       roomName = override.room_name || config.room_name;
-      source = userId ? 'override' : 'empty';
+      source = userId ? 'override' : isHoliday ? 'holiday' : 'empty';
+    } else if (isHoliday) {
+      userId = null;
+      source = 'holiday';
     } else if (dateStr < todayStr && activeOrder.length > 0) {
-      userId = pickRotationUserId(dateStr, activeOrder, config.start_date);
+      userId = pickRotationUserId(dateStr, activeOrder, config.start_date, holidaySet);
       source = userId ? 'template' : 'empty';
     }
 
@@ -808,6 +851,8 @@ async function buildCalendarPayload(monthInput, currentUserId) {
       inMonth,
       isToday: dateStr === todayStr,
       isPast: dateStr < todayStr,
+      isHoliday,
+      holidayTitle,
       source,
       roomName,
       reason: override?.reason || '',
@@ -828,7 +873,9 @@ async function buildCalendarPayload(monthInput, currentUserId) {
   });
 
   const monthDays = days.filter((day) => day.inMonth);
-  const assignedWeekdays = monthDays.filter((day) => day.userId !== null).length;
+  const holidayWeekdays = monthDays.filter((day) => day.isHoliday && day.userId === null).length;
+  const activeMonthDays = monthDays.filter((day) => !day.isHoliday || day.userId !== null);
+  const assignedWeekdays = activeMonthDays.filter((day) => day.userId !== null).length;
   const staffIds = new Set([
     ...activeStaff.map((staff) => staff.id),
     ...Array.from(shiftCounts.keys()),
@@ -862,11 +909,19 @@ async function buildCalendarPayload(monthInput, currentUserId) {
       startDate: config.start_date,
       memberOrder: activeOrder,
     },
+    holidays: holidayRows.map((row) => ({
+      id: String(row.id),
+      title: row.title,
+      startDate: row.start_date,
+      endDate: row.end_date,
+      createdAt: row.created_at,
+    })),
     days,
     workload: {
-      totalWeekdays: monthDays.length,
+      totalWeekdays: activeMonthDays.length,
+      holidayWeekdays,
       assignedWeekdays,
-      unassignedWeekdays: monthDays.length - assignedWeekdays,
+      unassignedWeekdays: activeMonthDays.length - assignedWeekdays,
       hoursPerShift: PICKET_SHIFT_HOURS,
       staffStats,
     },
@@ -1056,6 +1111,89 @@ apiRouter.delete('/schedules/calendar/:date/override', requirePermission('manage
 
   broadcastEvent('schedules');
   json(res, { date: dateStr, message: 'Jadwal tanggal dikembalikan ke template urutan mingguan.' });
+}));
+
+apiRouter.get('/schedules/holidays', asyncRoute(async (_req, res) => {
+  const rows = await query(
+    `SELECT id, title, start_date::text AS start_date, end_date::text AS end_date, created_at
+     FROM picket_holidays ORDER BY start_date ASC, id ASC`,
+  );
+  json(res, rows.map((row) => ({
+    id: String(row.id),
+    title: row.title,
+    startDate: row.start_date,
+    endDate: row.end_date,
+    createdAt: row.created_at,
+  })));
+}));
+
+apiRouter.post('/schedules/holidays', requirePermission('manage_schedules'), asyncRoute(async (req, res) => {
+  const input = validateBody(z.object({
+    title: z.string().trim().min(2, 'Nama hari libur minimal 2 karakter.').max(150),
+    startDate: dateSchema,
+    endDate: dateSchema.optional(),
+  }), req.body);
+  const startDate = input.startDate;
+  const endDate = input.endDate || input.startDate;
+  if (endDate < startDate) {
+    throw new HttpError(400, 'Tanggal selesai libur harus sama atau setelah tanggal mulai.', 'INVALID_HOLIDAY_RANGE');
+  }
+
+  const holiday = await inTransaction(async (connection) => {
+    const [attendances] = await connection.execute(
+      `SELECT pa.id FROM picket_attendances pa
+       JOIN picket_schedules s ON s.id = pa.picket_schedule_id
+       WHERE s.schedule_date BETWEEN ? AND ? AND s.deleted_at IS NULL
+       LIMIT 1`,
+      [startDate, endDate],
+    );
+    if (attendances[0]) {
+      throw new HttpError(409, 'Rentang tanggal libur berisi jadwal yang sudah memiliki absensi.', 'HOLIDAY_HAS_ATTENDANCE');
+    }
+
+    const [inserted] = await connection.execute(
+      `INSERT INTO picket_holidays (title, start_date, end_date, created_by)
+       VALUES (?, ?, ?, ?)
+       RETURNING id, title, start_date::text AS start_date, end_date::text AS end_date, created_at`,
+      [input.title, startDate, endDate, req.user.id],
+    );
+
+    const meta = await getServerDateMeta(connection);
+    const defaultEnd = addDays(meta.today, 90);
+    const syncStart = meta.today;
+    const syncEnd = endDate > defaultEnd ? endDate : defaultEnd;
+    await syncRotationSchedules(connection, syncStart, syncEnd, { todayStr: meta.today });
+    return inserted[0];
+  });
+
+  broadcastEvent('schedules');
+  json(res, {
+    id: String(holiday.id),
+    title: holiday.title,
+    startDate: holiday.start_date,
+    endDate: holiday.end_date,
+    createdAt: holiday.created_at,
+  }, 201);
+}));
+
+apiRouter.delete('/schedules/holidays/:id', requirePermission('manage_schedules'), asyncRoute(async (req, res) => {
+  const id = idSchema.parse(req.params.id);
+  await inTransaction(async (connection) => {
+    const [rows] = await connection.execute(
+      `DELETE FROM picket_holidays WHERE id = ?
+       RETURNING id, end_date::text AS end_date`,
+      [id],
+    );
+    if (!rows[0]) {
+      throw new HttpError(404, 'Hari libur tidak ditemukan.', 'HOLIDAY_NOT_FOUND');
+    }
+    const meta = await getServerDateMeta(connection);
+    const defaultEnd = addDays(meta.today, 90);
+    const syncEnd = rows[0].end_date > defaultEnd ? rows[0].end_date : defaultEnd;
+    await syncRotationSchedules(connection, meta.today, syncEnd, { todayStr: meta.today });
+  });
+  broadcastEvent('schedules');
+  json(res, { message: 'Hari libur dihapus dan rotasi piket diperbarui.' });
 }));
 
 apiRouter.get('/schedules', asyncRoute(async (req, res) => {
@@ -1335,11 +1473,17 @@ apiRouter.get('/announcements', asyncRoute(async (_req, res) => {
 
 apiRouter.post('/announcements', requirePermission('manage_announcements'), asyncRoute(async (req, res) => {
   const input = validateBody(z.object({
-    title: z.string().trim().min(3).max(180),
-    content: z.string().trim().min(5).max(10000),
+    title: z.string().trim().min(3, 'Judul minimal 3 karakter.').max(180),
+    content: z.string().trim().min(5, 'Isi pengumuman minimal 5 karakter.').max(10000),
   }), req.body);
   const rows = await query(`INSERT INTO announcements (title, content, created_by) VALUES (?, ?, ?) RETURNING id`, [input.title, input.content, req.user.id]);
   broadcastEvent('announcements');
+  void sendPushToUsers(null, {
+    title: 'Pengumuman Baru · LabInfor',
+    body: input.title,
+    url: '/announcements',
+    tag: `announcement-${rows[0].id}`,
+  });
   json(res, { id: String(rows[0].id), ...input }, 201);
 }));
 
@@ -1418,12 +1562,13 @@ apiRouter.delete('/announcements/:id/comments/:commentId', asyncRoute(async (req
   json(res, { message: 'Komentar dihapus.' });
 }));
 
-apiRouter.get('/utilities', asyncRoute(async (_req, res) => {
+apiRouter.get('/utilities', asyncRoute(async (req, res) => {
+  const canViewResponses = hasPermission(req.user, 'view_utility_responses');
   const rows = await query(
-    `SELECT id, title, description, url, category, sort_order, is_active, created_at, updated_at
+    `SELECT id, title, description, url, response_url, form_kind, category, sort_order, is_active, created_at, updated_at
      FROM utility_links WHERE is_active = TRUE ORDER BY sort_order ASC, id ASC`,
   );
-  json(res, rows.map(mapUtilityLink));
+  json(res, rows.map((row) => mapUtilityLink(row, canViewResponses)));
 }));
 
 apiRouter.get('/users/assistants', asyncRoute(async (_req, res) => {
@@ -1468,10 +1613,16 @@ apiRouter.post('/attendances/:kind/check-in', upload.single('photo'), asyncRoute
   }
 }));
 
-apiRouter.post('/attendances/:kind/check-out', upload.single('photo'), asyncRoute(async (req, res) => {
+apiRouter.post('/attendances/:kind/check-out', upload.fields([{ name: 'photo', maxCount: 1 }, { name: 'cleanlinessPhoto', maxCount: 1 }]), asyncRoute(async (req, res) => {
   const kind = z.enum(['picket', 'teaching']).parse(req.params.kind);
   const scheduleId = idSchema.parse(req.body.scheduleId);
-  if (!req.file) throw new HttpError(400, 'Foto check-out dari kamera wajib disertakan.', 'PHOTO_REQUIRED');
+  const filesMap = req.files && typeof req.files === 'object' ? req.files : {};
+  const mainFile = Array.isArray(filesMap.photo) ? filesMap.photo[0] : req.file;
+  const cleanlinessFile = Array.isArray(filesMap.cleanlinessPhoto) ? filesMap.cleanlinessPhoto[0] : null;
+  if (!mainFile) throw new HttpError(400, 'Foto absen pulang (Bukti Kehadiran 3) wajib disertakan.', 'PHOTO_REQUIRED');
+  if (kind === 'picket' && !cleanlinessFile) {
+    throw new HttpError(400, 'Foto kebersihan laboratorium (Bukti Kehadiran 2) wajib disertakan.', 'CLEANLINESS_PHOTO_REQUIRED');
+  }
   const fields = validateBody(kind === 'picket' ? picketCheckOutSchema : teachingCheckOutSchema, req.body);
   const tables = scheduleTypeMap[kind];
   const rows = await query(
@@ -1482,16 +1633,38 @@ apiRouter.post('/attendances/:kind/check-out', upload.single('photo'), asyncRout
   if (!current) throw new HttpError(409, 'Lakukan absen masuk terlebih dahulu.', 'CHECK_IN_REQUIRED');
   if (current.session_status === 'completed') return json(res, { id: String(current.id), sessionStatus: 'completed', idempotent: true });
   if (current.session_status !== 'in_progress') throw new HttpError(409, 'Sesi absensi ini tidak dapat diselesaikan.', 'INVALID_ATTENDANCE_STATE');
-  const photoPath = await savePhoto(req.file, 'attendance');
+  const photoPath = await savePhoto(mainFile, 'attendance');
+  const cleanlinessPhotoPath = kind === 'picket' && cleanlinessFile ? await savePhoto(cleanlinessFile, 'attendance') : null;
   try {
     await inTransaction(async (connection) => {
       let sql;
       let params;
       if (kind === 'picket') {
-        sql = `UPDATE picket_attendances SET check_out_time = NOW(), check_out_photo_url = ?,
-          activity_log = ?, closing_checklist = ?, technical_issue_notes = ?, future_suggestions = ?,
-          session_status = 'completed' WHERE id = ? AND session_status = 'in_progress'`;
-        params = [photoPath, fields.activityLog, JSON.stringify(fields.closingChecklist), fields.technicalIssueNotes, fields.futureSuggestions, current.id];
+        sql = `UPDATE picket_attendances
+          SET check_out_time = NOW(),
+              check_out_photo_url = ?,
+              cleanliness_photo_url = ?,
+              activity_log = ?,
+              closing_checklist = ?,
+              has_technical_issue = ?,
+              technical_issue_notes = ?,
+              has_equipment_loan = ?,
+              equipment_loan_notes = ?,
+              future_suggestions = ?,
+              session_status = 'completed'
+          WHERE id = ? AND session_status = 'in_progress'`;
+        params = [
+          photoPath,
+          cleanlinessPhotoPath,
+          fields.activityLog,
+          JSON.stringify(fields.closingChecklist),
+          Boolean(fields.hasTechnicalIssue),
+          fields.technicalIssueNotes,
+          Boolean(fields.hasEquipmentLoan),
+          fields.equipmentLoanNotes,
+          fields.futureSuggestions,
+          current.id,
+        ];
       } else {
         sql = `UPDATE teaching_attendances SET check_out_time = NOW(), check_out_photo_url = ?,
           meeting_number = ?, topic_taught = ?, students_present = ?, lab_notes = ?,
@@ -1509,6 +1682,7 @@ apiRouter.post('/attendances/:kind/check-out', upload.single('photo'), asyncRout
     json(res, { id: String(current.id), sessionStatus: 'completed' });
   } catch (error) {
     await removePrivatePhoto(photoPath);
+    if (cleanlinessPhotoPath) await removePrivatePhoto(cleanlinessPhotoPath);
     throw error;
   }
 }));
@@ -1519,35 +1693,55 @@ apiRouter.get('/attendances', asyncRoute(async (req, res) => {
     month: z.coerce.number().int().min(1).max(12).optional(),
     year: z.coerce.number().int().min(2000).max(2200).optional(),
   }), req.query);
+  const allUsers = hasAnyPermission(req.user, ['manage_settings', 'manage_schedules']) ? 1 : 0;
   const types = filters.kind ? [filters.kind] : ['picket', 'teaching'];
   const lists = await Promise.all(types.map(async (kind) => {
     const tables = scheduleTypeMap[kind];
     const dateColumn = kind === 'picket' ? 'p.check_in_time' : 't.check_in_time';
     const condition = [];
-    const params = [hasPermission(req.user, 'manage_settings') ? 1 : 0, req.user.id];
+    const params = [allUsers, req.user.id];
     if (filters.month) { condition.push(`EXTRACT(MONTH FROM ${dateColumn} AT TIME ZONE 'Asia/Jakarta') = ?`); params.push(filters.month); }
     if (filters.year) { condition.push(`EXTRACT(YEAR FROM ${dateColumn} AT TIME ZONE 'Asia/Jakarta') = ?`); params.push(filters.year); }
     const detail = kind === 'picket'
       ? `s.room_name AS detail, 'Piket Laboratorium' AS title, NULL AS class_name,
          p.activity_log AS topic, NULL AS students_present, p.closing_checklist,
-         p.technical_issue_notes AS notes, p.future_suggestions`
+         p.technical_issue_notes AS notes, p.future_suggestions,
+         p.cleanliness_photo_url, p.has_technical_issue, p.has_equipment_loan, p.equipment_loan_notes`
       : `CONCAT(s.class_name, ' · ', s.room_name) AS detail, s.course_name AS title, s.class_name,
          t.topic_taught AS topic, t.students_present, NULL AS closing_checklist,
-         t.lab_notes AS notes, NULL AS future_suggestions`;
-    const idFields = kind === 'picket' ? 'p.id, p.check_in_time, p.check_out_time, p.arrival_status, p.session_status, p.check_in_photo_url, p.check_out_photo_url'
-      : 't.id, t.check_in_time, t.check_out_time, t.arrival_status, t.session_status, t.check_in_photo_url, t.check_out_photo_url';
+         t.lab_notes AS notes, NULL AS future_suggestions,
+         NULL AS cleanliness_photo_url, FALSE AS has_technical_issue, FALSE AS has_equipment_loan, NULL AS equipment_loan_notes`;
+    const idFields = kind === 'picket'
+      ? 'p.id, u.name AS user_name, u.nim AS user_nim, p.check_in_time, p.check_out_time, p.arrival_status, p.session_status, p.check_in_photo_url, p.check_out_photo_url'
+      : 't.id, u.name AS user_name, u.nim AS user_nim, t.check_in_time, t.check_out_time, t.arrival_status, t.session_status, t.check_in_photo_url, t.check_out_photo_url';
     const queryText = `SELECT ${idFields}, ${detail}, '${kind}' AS kind
       FROM ${tables.attendance} ${kind === 'picket' ? 'p' : 't'}
       JOIN ${tables.schedules} s ON s.id = ${kind === 'picket' ? 'p.picket_schedule_id' : 't.teaching_schedule_id'}
+      JOIN users u ON u.id = ${kind === 'picket' ? 'p.user_id' : 't.user_id'}
       WHERE (? = 1 OR ${kind === 'picket' ? 'p.user_id' : 't.user_id'} = ?) ${condition.length ? 'AND ' + condition.join(' AND ') : ''}
       ORDER BY ${dateColumn} DESC`;
     return (await query(queryText, params)).map((row) => ({
-      id: String(row.id), kind, title: row.title, detail: row.detail, className: row.class_name,
-      checkIn: row.check_in_time, checkOut: row.check_out_time, arrivalStatus: row.arrival_status,
-      sessionStatus: row.session_status, topic: row.topic, studentsPresent: row.students_present,
+      id: String(row.id),
+      kind,
+      userName: row.user_name,
+      userNim: row.user_nim,
+      title: row.title,
+      detail: row.detail,
+      className: row.class_name,
+      checkIn: row.check_in_time,
+      checkOut: row.check_out_time,
+      arrivalStatus: row.arrival_status,
+      sessionStatus: row.session_status,
+      topic: row.topic,
+      studentsPresent: row.students_present,
       closingChecklist: typeof row.closing_checklist === 'string' ? JSON.parse(row.closing_checklist) : row.closing_checklist,
-      notes: row.notes, futureSuggestions: row.future_suggestions,
+      notes: row.notes,
+      futureSuggestions: row.future_suggestions,
+      hasTechnicalIssue: Boolean(row.has_technical_issue),
+      hasEquipmentLoan: Boolean(row.has_equipment_loan),
+      equipmentLoanNotes: row.equipment_loan_notes || null,
       checkInPhotoUrl: `/api/media/attendance/${kind}/${row.id}/check-in`,
+      cleanlinessPhotoUrl: row.cleanliness_photo_url ? `/api/media/attendance/${kind}/${row.id}/cleanliness` : null,
       checkOutPhotoUrl: row.check_out_photo_url ? `/api/media/attendance/${kind}/${row.id}/check-out` : null,
     }));
   }));
@@ -2019,30 +2213,38 @@ apiRouter.patch('/admin/settings', requirePermission('manage_settings'), asyncRo
   json(res, values);
 }));
 
-apiRouter.get('/admin/utilities', requirePermission('manage_utilities'), asyncRoute(async (_req, res) => {
+apiRouter.get('/admin/utilities', requirePermission('manage_utilities'), asyncRoute(async (req, res) => {
+  const canViewResponses = hasPermission(req.user, 'view_utility_responses');
   const rows = await query(
-    `SELECT id, title, description, url, category, sort_order, is_active, created_at, updated_at
+    `SELECT id, title, description, url, response_url, form_kind, category, sort_order, is_active, created_at, updated_at
      FROM utility_links ORDER BY sort_order ASC, id ASC`,
   );
-  json(res, rows.map(mapUtilityLink));
+  json(res, rows.map((row) => mapUtilityLink(row, canViewResponses)));
 }));
 
 apiRouter.post('/admin/utilities', requirePermission('manage_utilities'), asyncRoute(async (req, res) => {
+  const canViewResponses = hasPermission(req.user, 'view_utility_responses');
   const input = validateBody(z.object({
     title: z.string().trim().min(2, 'Judul minimal 2 karakter.').max(150),
     description: z.string().trim().max(500).optional().default(''),
-    url: utilityUrlSchema,
+    url: optionalUtilityUrlSchema.optional().default(''),
+    responseUrl: optionalUtilityUrlSchema.optional().default(''),
+    formKind: utilityFormKindSchema.optional().default('general'),
     category: z.string().trim().min(2).max(60).optional().default('Form'),
     isActive: z.boolean().optional().default(true),
   }), req.body);
+  const responseUrl = canViewResponses ? input.responseUrl : '';
+  if (!input.url && !responseUrl) {
+    throw new HttpError(400, 'Minimal isi salah satu Link Forms atau Link Response.', 'UTILITY_URL_REQUIRED');
+  }
   const rows = await query(
-    `INSERT INTO utility_links (title, description, url, category, sort_order, is_active, created_by)
-     VALUES (?, ?, ?, ?, COALESCE((SELECT MAX(sort_order) FROM utility_links), 0) + 1, ?, ?)
-     RETURNING id, title, description, url, category, sort_order, is_active, created_at, updated_at`,
-    [input.title, input.description, input.url, input.category, input.isActive, req.user.id],
+    `INSERT INTO utility_links (title, description, url, response_url, form_kind, category, sort_order, is_active, created_by)
+     VALUES (?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(sort_order) FROM utility_links), 0) + 1, ?, ?)
+     RETURNING id, title, description, url, response_url, form_kind, category, sort_order, is_active, created_at, updated_at`,
+    [input.title, input.description, input.url, responseUrl, input.formKind, input.category, input.isActive, req.user.id],
   );
   broadcastEvent('utilities');
-  json(res, mapUtilityLink(rows[0]), 201);
+  json(res, mapUtilityLink(rows[0], canViewResponses), 201);
 }));
 
 apiRouter.patch('/admin/utilities/reorder', requirePermission('manage_utilities'), asyncRoute(async (req, res) => {
@@ -2065,11 +2267,14 @@ apiRouter.patch('/admin/utilities/reorder', requirePermission('manage_utilities'
 }));
 
 apiRouter.patch('/admin/utilities/:id', requirePermission('manage_utilities'), asyncRoute(async (req, res) => {
+  const canViewResponses = hasPermission(req.user, 'view_utility_responses');
   const id = idSchema.parse(req.params.id);
   const input = validateBody(z.object({
     title: z.string().trim().min(2, 'Judul minimal 2 karakter.').max(150).optional(),
     description: z.string().trim().max(500).optional(),
-    url: utilityUrlSchema.optional(),
+    url: optionalUtilityUrlSchema.optional(),
+    responseUrl: optionalUtilityUrlSchema.optional(),
+    formKind: utilityFormKindSchema.optional(),
     category: z.string().trim().min(2).max(60).optional(),
     isActive: z.boolean().optional(),
   }).refine((val) => Object.keys(val).length > 0, 'Minimal satu kolom harus diubah.'), req.body);
@@ -2077,22 +2282,32 @@ apiRouter.patch('/admin/utilities/:id', requirePermission('manage_utilities'), a
   const existing = await query(`SELECT * FROM utility_links WHERE id = ?`, [id]);
   if (!existing[0]) throw new HttpError(404, 'Tautan utilitas tidak ditemukan.', 'UTILITY_NOT_FOUND');
 
+  const nextUrl = input.url ?? existing[0].url ?? '';
+  const nextResponseUrl = canViewResponses
+    ? (input.responseUrl ?? existing[0].response_url ?? '')
+    : (existing[0].response_url ?? '');
+  if (!nextUrl && !nextResponseUrl) {
+    throw new HttpError(400, 'Minimal isi salah satu Link Forms atau Link Response.', 'UTILITY_URL_REQUIRED');
+  }
+
   const rows = await query(
     `UPDATE utility_links
-     SET title = ?, description = ?, url = ?, category = ?, is_active = ?
+     SET title = ?, description = ?, url = ?, response_url = ?, form_kind = ?, category = ?, is_active = ?
      WHERE id = ?
-     RETURNING id, title, description, url, category, sort_order, is_active, created_at, updated_at`,
+     RETURNING id, title, description, url, response_url, form_kind, category, sort_order, is_active, created_at, updated_at`,
     [
       input.title ?? existing[0].title,
       input.description ?? existing[0].description,
-      input.url ?? existing[0].url,
+      nextUrl,
+      nextResponseUrl,
+      input.formKind ?? existing[0].form_kind ?? 'general',
       input.category ?? existing[0].category,
       input.isActive !== undefined ? input.isActive : existing[0].is_active,
       id,
     ],
   );
   broadcastEvent('utilities');
-  json(res, mapUtilityLink(rows[0]));
+  json(res, mapUtilityLink(rows[0], canViewResponses));
 }));
 
 apiRouter.delete('/admin/utilities/:id', requirePermission('manage_utilities'), asyncRoute(async (req, res) => {
@@ -2104,49 +2319,185 @@ apiRouter.delete('/admin/utilities/:id', requirePermission('manage_utilities'), 
 
 apiRouter.get('/reports/attendance.csv', requirePermission('manage_settings'), asyncRoute(async (req, res) => {
   const { month, year } = validateBody(z.object({
-    month: z.coerce.number().int().min(1).max(12),
-    year: z.coerce.number().int().min(2000).max(2200),
+    month: z.coerce.number().int().min(1).max(12).optional(),
+    year: z.coerce.number().int().min(2000).max(2200).optional(),
   }), req.query);
+  const picketConds = [];
+  const teachingConds = [];
+  const params = [];
+  if (month) {
+    picketConds.push(`EXTRACT(MONTH FROM p.check_in_time AT TIME ZONE 'Asia/Jakarta') = ?`);
+    params.push(month);
+  }
+  if (year) {
+    picketConds.push(`EXTRACT(YEAR FROM p.check_in_time AT TIME ZONE 'Asia/Jakarta') = ?`);
+    params.push(year);
+  }
+  if (month) {
+    teachingConds.push(`EXTRACT(MONTH FROM t.check_in_time AT TIME ZONE 'Asia/Jakarta') = ?`);
+    params.push(month);
+  }
+  if (year) {
+    teachingConds.push(`EXTRACT(YEAR FROM t.check_in_time AT TIME ZONE 'Asia/Jakarta') = ?`);
+    params.push(year);
+  }
+
   const rows = await query(
     `SELECT u.nim, u.name, 'picket' AS kind, s.room_name AS activity, p.check_in_time,
-      p.check_out_time, p.arrival_status, p.session_status
+      p.check_out_time, p.arrival_status, p.session_status,
+      p.activity_log AS summary_log, p.closing_checklist,
+      p.has_technical_issue, p.technical_issue_notes,
+      p.has_equipment_loan, p.equipment_loan_notes, p.future_suggestions,
+      p.check_in_photo_url, p.cleanliness_photo_url, p.check_out_photo_url
      FROM picket_attendances p JOIN users u ON u.id = p.user_id
      JOIN picket_schedules s ON s.id = p.picket_schedule_id
-     WHERE EXTRACT(MONTH FROM p.check_in_time AT TIME ZONE 'Asia/Jakarta') = ?
-       AND EXTRACT(YEAR FROM p.check_in_time AT TIME ZONE 'Asia/Jakarta') = ?
+     ${picketConds.length ? `WHERE ${picketConds.join(' AND ')}` : ''}
      UNION ALL
      SELECT u.nim, u.name, 'teaching', s.course_name, t.check_in_time,
-      t.check_out_time, t.arrival_status, t.session_status
+      t.check_out_time, t.arrival_status, t.session_status,
+      t.topic_taught AS summary_log, NULL::jsonb AS closing_checklist,
+      FALSE AS has_technical_issue, t.lab_notes AS technical_issue_notes,
+      FALSE AS has_equipment_loan, NULL AS equipment_loan_notes, NULL AS future_suggestions,
+      t.check_in_photo_url, NULL AS cleanliness_photo_url, t.check_out_photo_url
      FROM teaching_attendances t JOIN users u ON u.id = t.user_id
      JOIN teaching_schedules s ON s.id = t.teaching_schedule_id
-     WHERE EXTRACT(MONTH FROM t.check_in_time AT TIME ZONE 'Asia/Jakarta') = ?
-       AND EXTRACT(YEAR FROM t.check_in_time AT TIME ZONE 'Asia/Jakarta') = ?
-     ORDER BY check_in_time`,
-    [month, year, month, year],
+     ${teachingConds.length ? `WHERE ${teachingConds.join(' AND ')}` : ''}
+     ORDER BY check_in_time DESC`,
+    params,
   );
   const quote = (value) => {
     const text = String(value ?? '');
     const safeText = /^[\s]*[=+\-@]/.test(text) ? `'${text}` : text;
     return `"${safeText.replaceAll('"', '""')}"`;
   };
-  const csv = ['NIM,Nama,Jenis,Aktivitas,Check-in,Check-out,Kedatangan,Status']
-    .concat(rows.map((row) => [row.nim, row.name, row.kind, row.activity, row.check_in_time, row.check_out_time, row.arrival_status, row.session_status].map(quote).join(',')))
+  const header = [
+    'NIM',
+    'Nama',
+    'Jenis',
+    'Aktivitas',
+    'Check-in',
+    'Check-out',
+    'Kedatangan',
+    'Status',
+    'Ringkasan Kegiatan/Materi',
+    'Checklist Piket',
+    'Kendala Teknis',
+    'Catatan Kendala',
+    'Peminjaman/Pengembalian Alat',
+    'Catatan Alat',
+    'Saran',
+    'Foto Datang',
+    'Foto Kebersihan',
+    'Foto Pulang',
+  ];
+  const formatChecklist = (rawChecklist) => {
+    if (!rawChecklist) return '';
+    const obj = typeof rawChecklist === 'string' ? JSON.parse(rawChecklist) : rawChecklist;
+    const done = [
+      obj.ac_projector_off && 'AC/Proyektor',
+      obj.whiteboard_clean && 'Papan tulis',
+      obj.chairs_tables_neat && 'Kursi/Meja',
+      obj.lights_off && 'Lampu',
+      obj.windows_doors_locked && 'Jendela/Pintu',
+      obj.room_swept && 'Ruangan disapu',
+    ].filter(Boolean);
+    return `${done.length}/6 (${done.join('; ')})`;
+  };
+  const csv = [header.map(quote).join(',')]
+    .concat(rows.map((row) => [
+      row.nim,
+      row.name,
+      row.kind,
+      row.activity,
+      row.check_in_time,
+      row.check_out_time,
+      row.arrival_status,
+      row.session_status,
+      row.summary_log,
+      formatChecklist(row.closing_checklist),
+      row.has_technical_issue ? 'Ya' : 'Tidak',
+      row.technical_issue_notes,
+      row.has_equipment_loan ? 'Ya' : 'Tidak',
+      row.equipment_loan_notes,
+      row.future_suggestions,
+      row.check_in_photo_url,
+      row.cleanliness_photo_url,
+      row.check_out_photo_url,
+    ].map(quote).join(',')))
     .join('\r\n');
-  res.type('text/csv').attachment(`labassist-attendance-${year}-${String(month).padStart(2, '0')}.csv`).send(csv);
+  const suffix = month && year ? `${year}-${String(month).padStart(2, '0')}` : year ? `${year}` : 'all';
+  res.type('text/csv').attachment(`labassist-attendance-${suffix}.csv`).send(csv);
+}));
+
+apiRouter.get('/push/public-key', asyncRoute(async (_req, res) => {
+  json(res, { publicKey: await getVapidPublicKey() });
+}));
+
+apiRouter.post('/push/subscribe', asyncRoute(async (req, res) => {
+  const input = validateBody(z.object({
+    endpoint: z.string().trim().url('Endpoint notifikasi tidak valid.').max(2000),
+    keys: z.object({
+      p256dh: z.string().trim().min(10).max(500),
+      auth: z.string().trim().min(10).max(500),
+    }),
+  }), req.body);
+  const userAgent = String(req.get('user-agent') || '').slice(0, 255);
+  await query(
+    `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (endpoint) DO UPDATE
+       SET user_id = EXCLUDED.user_id,
+           p256dh = EXCLUDED.p256dh,
+           auth = EXCLUDED.auth,
+           user_agent = EXCLUDED.user_agent`,
+    [req.user.id, input.endpoint, input.keys.p256dh, input.keys.auth, userAgent],
+  );
+  json(res, { subscribed: true }, 201);
+}));
+
+apiRouter.delete('/push/subscribe', asyncRoute(async (req, res) => {
+  const endpoint = typeof req.body?.endpoint === 'string'
+    ? req.body.endpoint.trim()
+    : typeof req.query?.endpoint === 'string'
+      ? req.query.endpoint.trim()
+      : '';
+  if (endpoint) {
+    await query(`DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?`, [req.user.id, endpoint]);
+  } else {
+    await query(`DELETE FROM push_subscriptions WHERE user_id = ?`, [req.user.id]);
+  }
+  json(res, { subscribed: false });
+}));
+
+apiRouter.post('/push/test', asyncRoute(async (req, res) => {
+  const result = await sendPushToUsers([req.user.id], {
+    title: 'Tes Notifikasi · LabInfor',
+    body: 'Push notification untuk pengumuman dan pengingat piket aktif di perangkat ini.',
+    url: '/',
+    tag: 'labinfor-test',
+  });
+  json(res, result);
 }));
 
 apiRouter.get('/media/attendance/:kind/:id/:side', asyncRoute(async (req, res) => {
   const kind = z.enum(['picket', 'teaching']).parse(req.params.kind);
-  const side = z.enum(['check-in', 'check-out']).parse(req.params.side);
+  const side = z.enum(['check-in', 'cleanliness', 'check-out']).parse(req.params.side);
+  if (side === 'cleanliness' && kind !== 'picket') {
+    throw new HttpError(404, 'Foto tidak tersedia untuk jenis jadwal ini.', 'MEDIA_NOT_FOUND');
+  }
   const id = idSchema.parse(req.params.id);
   const tables = scheduleTypeMap[kind];
-  const photoColumn = side === 'check-in' ? 'check_in_photo_url' : 'check_out_photo_url';
+  const photoColumn = side === 'check-in'
+    ? 'check_in_photo_url'
+    : side === 'cleanliness'
+      ? 'cleanliness_photo_url'
+      : 'check_out_photo_url';
   const rows = await query(
     `SELECT id, user_id, ${photoColumn} AS path FROM ${tables.attendance} WHERE id = ?`,
     [id],
   );
   if (!rows[0] || !rows[0].path) throw new HttpError(404, 'Foto tidak ditemukan.', 'MEDIA_NOT_FOUND');
-  if (!hasPermission(req.user, 'manage_announcements') && Number(rows[0].user_id) !== Number(req.user.id)) {
+  if (!hasAnyPermission(req.user, ['manage_settings', 'manage_schedules']) && Number(rows[0].user_id) !== Number(req.user.id)) {
     throw new HttpError(403, 'Anda tidak memiliki izin melihat foto ini.', 'FORBIDDEN');
   }
   const buffer = await readPrivatePhoto(rows[0].path);
@@ -2169,7 +2520,7 @@ apiRouter.get('/media/avatars/:userId', asyncRoute(async (req, res) => {
 apiRouter.get('/media/leaves/:id', asyncRoute(async (req, res) => {
   const rows = await query(`SELECT user_id, proof_photo_url AS path FROM leave_requests WHERE id = ?`, [idSchema.parse(req.params.id)]);
   if (!rows[0]) throw new HttpError(404, 'Foto bukti tidak ditemukan.', 'MEDIA_NOT_FOUND');
-  if (!hasPermission(req.user, 'manage_announcements') && Number(rows[0].user_id) !== Number(req.user.id)) {
+  if (!hasPermission(req.user, 'manage_approvals') && Number(rows[0].user_id) !== Number(req.user.id)) {
     throw new HttpError(403, 'Anda tidak memiliki izin melihat foto ini.', 'FORBIDDEN');
   }
   const buffer = await readPrivatePhoto(rows[0].path);

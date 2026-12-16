@@ -16,6 +16,7 @@ import {
   CalendarDay,
   CalendarResponse,
   getInitials,
+  type PicketHoliday,
 } from '@/api/types';
 import { AuthenticatedImage } from '@/components/authenticated-image';
 import { DateTimePickerModal } from '@/components/date-time-picker-modal';
@@ -259,6 +260,15 @@ function DayAssignmentModalBody({
           </View>
           <Text style={styles.dayMetaSub}>Jam kerja 07:30–17:00 WIB</Text>
         </View>
+
+        {day.isHoliday ? (
+          <View style={styles.holidayBanner}>
+            <Text style={styles.lockIconText}>🏖️</Text>
+            <Text style={styles.holidayBannerText}>
+              Hari Libur Piket: {day.holidayTitle || 'Libur'} (rotasi otomatis dijeda)
+            </Text>
+          </View>
+        ) : null}
 
         {day.lockedReason ? (
           <View style={styles.lockBanner}>
@@ -816,6 +826,213 @@ function WeeklyTemplateModalBody({
   );
 }
 
+export function HolidayModal({
+  visible,
+  holidays,
+  today,
+  isAdmin,
+  onClose,
+  onSaved,
+}: {
+  visible: boolean;
+  holidays: PicketHoliday[];
+  today: string;
+  isAdmin: boolean;
+  onClose: () => void;
+  onSaved: () => Promise<void> | void;
+}) {
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <View style={styles.backdrop}>
+        <Pressable style={styles.backdropTap} onPress={onClose} />
+        {visible ? (
+          <HolidayModalBody
+            key={`${today}-${holidays.length}`}
+            holidays={holidays}
+            today={today}
+            isAdmin={isAdmin}
+            onClose={onClose}
+            onSaved={onSaved}
+          />
+        ) : null}
+      </View>
+    </Modal>
+  );
+}
+
+function HolidayModalBody({
+  holidays,
+  today,
+  isAdmin,
+  onClose,
+  onSaved,
+}: {
+  holidays: PicketHoliday[];
+  today: string;
+  isAdmin: boolean;
+  onClose: () => void;
+  onSaved: () => Promise<void> | void;
+}) {
+  const [title, setTitle] = useState('');
+  const [startDate, setStartDate] = useState(() => today);
+  const [endDate, setEndDate] = useState(() => today);
+  const [pickerTarget, setPickerTarget] = useState<'start' | 'end' | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const handleAdd = async () => {
+    if (title.trim().length < 2) {
+      showAlert('Nama libur belum diisi', 'Masukkan nama libur minimal 2 karakter (misal: Libur UTS / Libur Semester).');
+      return;
+    }
+    if (endDate < startDate) {
+      showAlert('Rentang tanggal tidak valid', 'Tanggal selesai harus sama atau setelah tanggal mulai.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await scheduleApi.createHoliday({
+        title: title.trim(),
+        startDate,
+        endDate,
+      });
+      setTitle('');
+      await onSaved();
+      showAlert('Hari libur disimpan', 'Jadwal piket otomatis dijeda selama hari libur.');
+    } catch (err) {
+      showAlert('Gagal menyimpan hari libur', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = (holiday: PicketHoliday) => {
+    showAlert('Hapus hari libur?', `${holiday.title} akan dihapus dan jadwal piket dihitung ulang.`, [
+      { text: 'Batal', style: 'cancel' },
+      {
+        text: 'Hapus',
+        style: 'destructive',
+        onPress: async () => {
+          setSaving(true);
+          try {
+            await scheduleApi.deleteHoliday(holiday.id);
+            await onSaved();
+          } catch (err) {
+            showAlert('Gagal menghapus hari libur', err instanceof ApiError ? err.message : 'Terjadi kesalahan.');
+          } finally {
+            setSaving(false);
+          }
+        },
+      },
+    ]);
+  };
+
+  return (
+    <View style={[styles.modalCard, styles.templateModalCard]}>
+      <View style={styles.modalHeader}>
+        <View style={styles.modalTitleGroup}>
+          <View style={styles.modalTitleRow}>
+            <Text style={styles.modalIconText}>🏖️</Text>
+            <Text style={styles.modalTitle}>Hari Libur & Event Piket</Text>
+          </View>
+          <Text style={styles.modalSubtitle}>
+            Libur satuan atau rentang tanggal (mis. UTS, UAS, libur semester). Urutan rotasi piket dijeda saat libur.
+          </Text>
+        </View>
+        <Pressable accessibilityRole="button" onPress={onClose} style={styles.closeBtn}>
+          <Text style={styles.closeBtnText}>✕</Text>
+        </Pressable>
+      </View>
+
+      <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalBody}>
+        {isAdmin ? (
+          <View style={styles.templateEditor}>
+            <TextField
+              label="Nama hari libur / event"
+              value={title}
+              onChangeText={setTitle}
+              placeholder="Contoh: Libur UTS / Libur Semester"
+            />
+            <View style={styles.editorInputsRow}>
+              <View style={styles.editorInputHalf}>
+                <Text style={styles.fieldLabel}>Mulai tanggal</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setPickerTarget('start')}
+                  style={styles.dateButton}>
+                  <Text style={styles.dateButtonIcon}>📅</Text>
+                  <Text style={styles.dateButtonText}>{startDate}</Text>
+                </Pressable>
+              </View>
+              <View style={styles.editorInputHalf}>
+                <Text style={styles.fieldLabel}>Sampai tanggal</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setPickerTarget('end')}
+                  style={styles.dateButton}>
+                  <Text style={styles.dateButtonIcon}>📅</Text>
+                  <Text style={styles.dateButtonText}>{endDate}</Text>
+                </Pressable>
+              </View>
+            </View>
+            <AppButton
+              title={saving ? 'Menyimpan...' : 'Tambah Hari Libur'}
+              disabled={saving}
+              onPress={() => void handleAdd()}
+            />
+            <Divider />
+          </View>
+        ) : null}
+
+        <Text style={styles.fieldLabel}>Daftar Hari Libur ({holidays.length})</Text>
+        {holidays.length ? (
+          <View style={styles.orderList}>
+            {holidays.map((holiday) => (
+              <View key={holiday.id} style={styles.orderRow}>
+                <View style={styles.staffCopy}>
+                  <Text style={styles.staffName}>{holiday.title}</Text>
+                  <Text style={styles.staffMeta}>
+                    {holiday.startDate === holiday.endDate
+                      ? holiday.startDate
+                      : `${holiday.startDate} s.d. ${holiday.endDate}`}
+                  </Text>
+                </View>
+                {isAdmin ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={saving}
+                    onPress={() => handleDelete(holiday)}
+                    style={styles.iconSquareBtn}>
+                    <Text style={styles.orderRemoveText}>✕</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ))}
+          </View>
+        ) : (
+          <Text style={styles.placeholderText}>Belum ada hari libur piket yang diatur.</Text>
+        )}
+      </ScrollView>
+
+      <DateTimePickerModal
+        visible={pickerTarget !== null}
+        value={parseIsoDateLocal(pickerTarget === 'end' ? endDate : startDate)}
+        mode="date"
+        onDismiss={() => setPickerTarget(null)}
+        onChange={(picked) => {
+          const pickedStr = toDateKey(picked);
+          if (pickerTarget === 'start') {
+            setStartDate(pickedStr);
+            if (endDate < pickedStr) setEndDate(pickedStr);
+          } else {
+            setEndDate(pickedStr);
+          }
+          setPickerTarget(null);
+        }}
+      />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   miniAvatar: {
     alignItems: 'center',
@@ -984,6 +1201,22 @@ const styles = StyleSheet.create({
   lockBannerText: {
     flex: 1,
     color: colors.amber,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  holidayBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#C5D8F6',
+    backgroundColor: colors.blueSoft,
+    padding: 10,
+  },
+  holidayBannerText: {
+    flex: 1,
+    color: colors.blue,
     fontSize: 12,
     fontWeight: '600',
   },

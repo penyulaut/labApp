@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { createServer } from 'node:http';
 import app from './app.js';
 import { pool } from './db.js';
-import { startIncompleteAttendanceJob } from './jobs.js';
+import { startIncompleteAttendanceJob, startPicketReminderJob } from './jobs.js';
 
 process.env.TZ = 'Asia/Jakarta';
 const port = Number(process.env.PORT || 3000);
@@ -23,3 +23,4 @@ const stop = async (signal) => {
 process.on('SIGINT', () => void stop('SIGINT'));
 process.on('SIGTERM', () => void stop('SIGTERM'));
 startIncompleteAttendanceJob();
+startPicketReminderJob();
