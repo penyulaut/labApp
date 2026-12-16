@@ -6,6 +6,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { colors } from '@/constants/labassist';
 import { LabAssistProvider, useLabAssist } from '@/context/labassist-context';
+import { hasAnyAdminAccess } from '@/domain/permissions';
 
 const PUBLIC_ROUTES = new Set(['login', 'register', 'forgot']);
 
@@ -24,17 +25,12 @@ function AuthGate() {
       return;
     }
 
-    if (user?.role === 'admin' && rootSegment !== 'admin') {
-      router.replace('/admin');
-      return;
-    }
-
     if (user && (rootSegment === 'login' || rootSegment === 'register')) {
       router.replace('/(tabs)');
       return;
     }
 
-    if (user?.role !== 'admin' && rootSegment === 'admin') {
+    if (user && !hasAnyAdminAccess(user) && rootSegment === 'admin') {
       router.replace('/(tabs)');
     }
   }, [isHydrating, rootSegment, router, user]);

@@ -6,6 +6,7 @@ import { ApiError } from '@/api/client';
 import { adminApi, announcementApi, assistantApi, scheduleApi } from '@/api/endpoints';
 import { AuthenticatedImage } from '@/components/authenticated-image';
 import { DateTimePickerModal } from '@/components/date-time-picker-modal';
+import { RolePermissionModal } from '@/components/role-permission-modal';
 import {
   formatLeaveTypeLabel,
   type AdminLeaveItem,
@@ -29,6 +30,13 @@ import {
 import { colors, type ScheduleKind } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
 import { formatScheduleDate, formatTime, toDateKey } from '@/domain/labassist';
+import {
+  getPermissionShortLabel,
+  getRoleBadgeLabel,
+  getUserPermissions,
+  hasAnyAdminAccess,
+  hasPermission,
+} from '@/domain/permissions';
 import { showAlert } from '@/utils/alert';
 
 type AdminTab =
@@ -91,7 +99,38 @@ function toAdminSettingDraft(settings: AdminSettings): AdminSettingDraft {
 export default function AdminScreen() {
   const router = useRouter();
   const { user, dataVersion, bumpDataVersion, logout } = useLabAssist();
+  const canManageAccounts = hasPermission(user, 'manage_accounts');
+  const canManageRoles = hasPermission(user, 'manage_roles');
+  const canManageApprovals = hasPermission(user, 'manage_approvals');
+  const canManageSchedules = hasPermission(user, 'manage_schedules');
+  const canManageAnnouncements = hasPermission(user, 'manage_announcements');
+  const canManageUtilities = hasPermission(user, 'manage_utilities');
+  const canManageSettings = hasPermission(user, 'manage_settings');
+  const canAccessAdmin = hasAnyAdminAccess(user);
+
+  const visibleTabs = useMemo<AdminTab[]>(() => {
+    const list: AdminTab[] = [];
+    if (canManageAccounts) list.push('Akun');
+    if (canManageAccounts || canManageRoles) list.push('Asisten');
+    if (canManageApprovals) list.push('Tukar jadwal', 'Izin');
+    if (canManageSchedules) list.push('Jadwal');
+    if (canManageAnnouncements) list.push('Pengumuman');
+    if (canManageUtilities) list.push('Utilitas');
+    if (canManageSettings) list.push('Pengaturan');
+    return list;
+  }, [
+    canManageAccounts,
+    canManageAnnouncements,
+    canManageApprovals,
+    canManageRoles,
+    canManageSchedules,
+    canManageSettings,
+    canManageUtilities,
+  ]);
+
   const [tab, setTab] = useState<AdminTab>('Akun');
+  const activeTab = visibleTabs.includes(tab) ? tab : (visibleTabs[0] ?? 'Jadwal');
+  const [roleModalTarget, setRoleModalTarget] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -158,18 +197,19 @@ export default function AdminScreen() {
         announcementList,
         utilityList,
         settings,
-      ] =
-        await Promise.all([
-          adminApi.listUsers('pending'),
-          adminApi.listUsers(),
-          adminApi.listSwaps(),
-          adminApi.listLeaves(),
-          scheduleApi.list(),
-          assistantApi.list(),
-          announcementApi.list(),
-          adminApi.listUtilities(),
-          adminApi.getSettings(),
-        ]);
+      ] = await Promise.all([
+        canManageAccounts ? adminApi.listUsers('pending') : Promise.resolve<User[]>([]),
+        canManageAccounts || canManageRoles ? adminApi.listUsers() : Promise.resolve<User[]>([]),
+        canManageApprovals ? adminApi.listSwaps() : Promise.resolve<SwapRequestItem[]>([]),
+        canManageApprovals ? adminApi.listLeaves() : Promise.resolve<AdminLeaveItem[]>([]),
+        canManageSchedules ? scheduleApi.list() : Promise.resolve<ApiSchedule[]>([]),
+        canManageSchedules ? assistantApi.list() : Promise.resolve<AssistantOption[]>([]),
+        canManageAnnouncements
+          ? announcementApi.list()
+          : Promise.resolve<ApiAnnouncement[]>([]),
+        canManageUtilities ? adminApi.listUtilities() : Promise.resolve<UtilityLink[]>([]),
+        canManageSettings ? adminApi.getSettings() : Promise.resolve<AdminSettings>({}),
+      ]);
       setPendingUsers(usersPending);
       setManagedAssistants(assistantUsers);
       setSwaps(swapList);
@@ -187,22 +227,30 @@ export default function AdminScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [
+    canManageAccounts,
+    canManageAnnouncements,
+    canManageApprovals,
+    canManageRoles,
+    canManageSchedules,
+    canManageSettings,
+    canManageUtilities,
+  ]);
 
   useFocusEffect(
     useCallback(() => {
-      if (!user || user.role !== 'admin') return;
+      if (!user || !canAccessAdmin) return;
       void loadAdminData(false);
-    }, [loadAdminData, user]),
+    }, [canAccessAdmin, loadAdminData, user]),
   );
 
   useEffect(() => {
-    if (!user || user.role !== 'admin' || dataVersion === 0) return;
+    if (!user || !canAccessAdmin || dataVersion === 0) return;
     const timer = setTimeout(() => {
       void loadAdminData(false, true);
     }, 0);
     return () => clearTimeout(timer);
-  }, [dataVersion, loadAdminData, user]);
+  }, [canAccessAdmin, dataVersion, loadAdminData, user]);
 
   const uniqueSchedules = useMemo(() => {
     const seen = new Set<string>();
@@ -742,9 +790,10 @@ export default function AdminScreen() {
   return (
     <Page refreshing={refreshing} onRefresh={() => void loadAdminData(true)}>
       <ScreenHeading
-        eyebrow="AKSES KOORDINATOR"
+        eyebrow={`AKSES ${getRoleBadgeLabel(user).toUpperCase()}`}
         title="Administrasi Lab"
-        subtitle="Kelola akun, jadwal, pengumuman, dan pengaturan laboratorium."
+        subtitle="Kelola fitur laboratorium sesuai hak akses akun Anda."
+        onBack={() => router.replace('/(tabs)')}
         action={<AppButton compact variant="outline" title="Keluar" onPress={() => void handleLogout()} />}
       />
 
@@ -756,43 +805,52 @@ export default function AdminScreen() {
       ) : null}
 
       <View style={styles.stats}>
-        <Metric label="Akun menunggu" value={String(pendingUsers.length)} />
-        <Metric label="Tukar jadwal" value={String(swaps.length)} />
-        <Metric label="Izin menunggu" value={String(leaves.length)} />
-        <Metric
-          label="Asisten aktif"
-          value={String(managedAssistants.filter((assistant) => assistant.status === 'active').length)}
-        />
+        {canManageAccounts ? (
+          <Metric label="Akun menunggu" value={String(pendingUsers.length)} />
+        ) : null}
+        {canManageApprovals ? (
+          <>
+            <Metric label="Tukar jadwal" value={String(swaps.length)} />
+            <Metric label="Izin menunggu" value={String(leaves.length)} />
+          </>
+        ) : null}
+        {canManageAccounts || canManageRoles ? (
+          <Metric
+            label="Asisten aktif"
+            value={String(managedAssistants.filter((assistant) => assistant.status === 'active').length)}
+          />
+        ) : null}
+        {canManageSchedules && !canManageAccounts && !canManageApprovals ? (
+          <Metric label="Jadwal terdaftar" value={String(schedules.length)} />
+        ) : null}
       </View>
 
       <View style={styles.tabs}>
-        {(
-          ['Akun', 'Asisten', 'Tukar jadwal', 'Izin', 'Jadwal', 'Pengumuman', 'Utilitas', 'Pengaturan'] as AdminTab[]
-        ).map((item) => (
+        {visibleTabs.map((item) => (
           <Pressable
             key={item}
             onPress={() => setTab(item)}
-            style={[styles.tab, tab === item && styles.tabSelected]}>
-            <Text style={[styles.tabText, tab === item && styles.tabTextSelected]}>{item}</Text>
+            style={[styles.tab, activeTab === item && styles.tabSelected]}>
+            <Text style={[styles.tabText, activeTab === item && styles.tabTextSelected]}>{item}</Text>
           </Pressable>
         ))}
       </View>
 
       <Panel style={styles.panel}>
         <Text style={styles.panelTitle}>
-          {tab === 'Akun'
+          {activeTab === 'Akun'
             ? 'Akun asisten baru'
-            : tab === 'Asisten'
-              ? 'Manajemen akun asisten'
-              : tab === 'Tukar jadwal'
+            : activeTab === 'Asisten'
+              ? 'Manajemen akun & hak akses'
+              : activeTab === 'Tukar jadwal'
               ? 'Permintaan tukar jadwal'
-              : tab === 'Izin'
+              : activeTab === 'Izin'
                 ? 'Permintaan izin / sakit'
-                : tab === 'Jadwal'
+                : activeTab === 'Jadwal'
                   ? 'Jadwal laboratorium'
-                  : tab === 'Pengumuman'
+                  : activeTab === 'Pengumuman'
                     ? 'Pengumuman laboratorium'
-                    : tab === 'Utilitas'
+                    : activeTab === 'Utilitas'
                       ? 'Utilitas & Tautan Form'
                       : 'Pengaturan absensi'}
         </Text>
@@ -801,7 +859,7 @@ export default function AdminScreen() {
           <ActivityIndicator color={colors.green} style={styles.loader} />
         ) : null}
 
-        {tab === 'Akun' ? (
+        {activeTab === 'Akun' ? (
           pendingUsers.length ? (
             pendingUsers.map((item) => (
               <RequestCard
@@ -817,21 +875,23 @@ export default function AdminScreen() {
           )
         ) : null}
 
-        {tab === 'Asisten' ? (
+        {activeTab === 'Asisten' ? (
           <>
-            <AppButton
-              title={assistantFormOpen ? 'Tutup form' : 'Tambah asisten'}
-              variant="outline"
-              onPress={() => {
-                if (assistantFormOpen) {
-                  setAssistantFormOpen(false);
-                  setEditingAssistant(null);
-                } else {
-                  startCreateAssistant();
-                }
-              }}
-            />
-            {assistantFormOpen ? (
+            {canManageAccounts ? (
+              <AppButton
+                title={assistantFormOpen ? 'Tutup form' : 'Tambah asisten'}
+                variant="outline"
+                onPress={() => {
+                  if (assistantFormOpen) {
+                    setAssistantFormOpen(false);
+                    setEditingAssistant(null);
+                  } else {
+                    startCreateAssistant();
+                  }
+                }}
+              />
+            ) : null}
+            {canManageAccounts && assistantFormOpen ? (
               <View style={styles.newScheduleForm}>
                 <TextField
                   label="NIM"
@@ -912,53 +972,99 @@ export default function AdminScreen() {
               </View>
             ) : null}
             {managedAssistants.length ? (
-              managedAssistants.map((assistant) => (
-                <View key={assistant.id} style={styles.request}>
-                  <View style={styles.assistantRowHeader}>
-                    <Text style={styles.requestTitle}>{assistant.name}</Text>
-                    <Text
-                      style={[
-                        styles.assistantStatus,
-                        assistant.status === 'active' && styles.assistantStatusActive,
-                        assistant.status === 'pending' && styles.assistantStatusPending,
-                      ]}>
-                      {assistant.status === 'active'
-                        ? 'Aktif'
-                        : assistant.status === 'pending'
-                          ? 'Menunggu'
-                          : 'Nonaktif'}
+              managedAssistants.map((assistant) => {
+                const roleLabel = getRoleBadgeLabel(assistant);
+                const isPrivileged = Boolean(assistant.isSuperAdmin) || getUserPermissions(assistant).length > 0;
+                const perms = getUserPermissions(assistant);
+                return (
+                  <View key={assistant.id} style={styles.request}>
+                    <View style={styles.assistantRowHeader}>
+                      <Text style={styles.requestTitle}>{assistant.name}</Text>
+                      <View style={styles.assistantBadges}>
+                        <View
+                          style={[
+                            styles.roleBadge,
+                            isPrivileged && styles.roleBadgeAdmin,
+                            assistant.isSuperAdmin && styles.roleBadgeSuper,
+                          ]}>
+                          <Text
+                            style={[
+                              styles.roleBadgeText,
+                              isPrivileged && styles.roleBadgeTextAdmin,
+                              assistant.isSuperAdmin && styles.roleBadgeTextSuper,
+                            ]}>
+                            {roleLabel}
+                          </Text>
+                        </View>
+                        <Text
+                          style={[
+                            styles.assistantStatus,
+                            assistant.status === 'active' && styles.assistantStatusActive,
+                            assistant.status === 'pending' && styles.assistantStatusPending,
+                          ]}>
+                          {assistant.status === 'active'
+                            ? 'Aktif'
+                            : assistant.status === 'pending'
+                              ? 'Menunggu'
+                              : 'Nonaktif'}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={styles.requestDetail}>
+                      NIM {assistant.nim} · {assistant.division}
                     </Text>
+                    <Text style={styles.requestDetail}>
+                      {assistant.email} · {assistant.phone}
+                    </Text>
+                    {!assistant.isSuperAdmin && perms.length > 0 && perms.length < 7 ? (
+                      <View style={styles.permTagsRow}>
+                        {perms.map((perm) => (
+                          <View key={perm} style={styles.permTag}>
+                            <Text style={styles.permTagText}>{getPermissionShortLabel(perm)}</Text>
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
+                    <View style={styles.actions}>
+                      {canManageAccounts && (!assistant.isSuperAdmin || Boolean(user?.isSuperAdmin)) ? (
+                        <AppButton
+                          compact
+                          variant="outline"
+                          title="Edit"
+                          onPress={() => startEditAssistant(assistant)}
+                        />
+                      ) : null}
+                      {canManageRoles &&
+                      !assistant.isSuperAdmin &&
+                      assistant.status === 'active' &&
+                      assistant.id !== user?.id ? (
+                        <AppButton
+                          compact
+                          variant="outline"
+                          title="Atur Hak Akses"
+                          onPress={() => setRoleModalTarget(assistant)}
+                        />
+                      ) : null}
+                      {canManageAccounts && !assistant.isSuperAdmin && assistant.id !== user?.id ? (
+                        <AppButton
+                          compact
+                          variant="danger"
+                          title={busyKey === `assistant-${assistant.id}` ? 'Menghapus...' : 'Hapus'}
+                          disabled={busyKey === `assistant-${assistant.id}`}
+                          onPress={() => removeAssistant(assistant)}
+                        />
+                      ) : null}
+                    </View>
                   </View>
-                  <Text style={styles.requestDetail}>
-                    NIM {assistant.nim} · {assistant.division}
-                  </Text>
-                  <Text style={styles.requestDetail}>
-                    {assistant.email} · {assistant.phone}
-                  </Text>
-                  <View style={styles.actions}>
-                    <AppButton
-                      compact
-                      variant="outline"
-                      title="Edit"
-                      onPress={() => startEditAssistant(assistant)}
-                    />
-                    <AppButton
-                      compact
-                      variant="danger"
-                      title={busyKey === `assistant-${assistant.id}` ? 'Menghapus...' : 'Hapus'}
-                      disabled={busyKey === `assistant-${assistant.id}`}
-                      onPress={() => removeAssistant(assistant)}
-                    />
-                  </View>
-                </View>
-              ))
+                );
+              })
             ) : (
               <Empty text="Belum ada akun asisten." />
             )}
           </>
         ) : null}
 
-        {tab === 'Tukar jadwal' ? (
+        {activeTab === 'Tukar jadwal' ? (
           swaps.length ? (
             swaps.map((item) => (
               <RequestCard
@@ -974,7 +1080,7 @@ export default function AdminScreen() {
           )
         ) : null}
 
-        {tab === 'Izin' ? (
+        {activeTab === 'Izin' ? (
           leaves.length ? (
             leaves.map((item) => {
               const showPhoto = expandedLeavePhotoId === item.id;
@@ -1023,7 +1129,7 @@ export default function AdminScreen() {
           )
         ) : null}
 
-        {tab === 'Pengumuman' ? (
+        {activeTab === 'Pengumuman' ? (
           <>
             <AppButton
               title={showNewAnnouncement ? 'Tutup form' : 'Buat pengumuman'}
@@ -1079,7 +1185,7 @@ export default function AdminScreen() {
           </>
         ) : null}
 
-        {tab === 'Pengaturan' ? (
+        {activeTab === 'Pengaturan' ? (
           <View style={styles.newScheduleForm}>
             <Text style={styles.settingsDescription}>
               Atur batas waktu check-in dan toleransi keterlambatan. Nilai dihitung dalam menit.
@@ -1127,7 +1233,7 @@ export default function AdminScreen() {
           </View>
         ) : null}
 
-        {tab === 'Utilitas' ? (
+        {activeTab === 'Utilitas' ? (
           <>
             <AppButton
               title={showUtilityForm ? 'Tutup form' : 'Tambah tautan'}
@@ -1250,7 +1356,7 @@ export default function AdminScreen() {
           </>
         ) : null}
 
-        {tab === 'Jadwal' ? (
+        {activeTab === 'Jadwal' ? (
           <>
             {editingSchedule ? (
               <Text style={styles.fixedHoursNote}>
@@ -1443,6 +1549,15 @@ export default function AdminScreen() {
           setPickerTarget(null);
         }}
       />
+
+      <RolePermissionModal
+        target={roleModalTarget}
+        onClose={() => setRoleModalTarget(null)}
+        onSaved={async () => {
+          bumpDataVersion();
+          await loadAdminData(true);
+        }}
+      />
     </Page>
   );
 }
@@ -1544,10 +1659,40 @@ const styles = StyleSheet.create({
   requestTitle: { color: '#48566B', fontSize: 12, fontWeight: '700' },
   requestDetail: { color: colors.muted, fontSize: 11, lineHeight: 16 },
   assistantRowHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  assistantBadges: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  roleBadge: {
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: '#F3F6FA',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  roleBadgeAdmin: {
+    borderColor: '#D6CCF7',
+    backgroundColor: colors.purpleSoft,
+  },
+  roleBadgeSuper: {
+    borderColor: '#CBE6D8',
+    backgroundColor: colors.greenSoft,
+  },
+  roleBadgeText: { color: colors.muted, fontSize: 10, fontWeight: '700' },
+  roleBadgeTextAdmin: { color: colors.purple },
+  roleBadgeTextSuper: { color: colors.greenDark },
+  permTagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginTop: 2 },
+  permTag: {
+    borderRadius: 7,
+    borderWidth: 1,
+    borderColor: '#CBE6D8',
+    backgroundColor: '#F4FAF7',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  permTagText: { color: colors.greenDark, fontSize: 10, fontWeight: '700' },
   assistantStatus: { color: colors.muted, fontSize: 10, fontWeight: '700' },
   assistantStatusActive: { color: colors.greenDark },
   assistantStatusPending: { color: '#A56A0A' },
-  actions: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
   photoToggle: { alignSelf: 'flex-start', paddingVertical: 4 },
   photoToggleText: { color: colors.greenDark, fontSize: 11, fontWeight: '700' },
   proofPhoto: { width: '100%', height: 190, borderRadius: 10, backgroundColor: '#EEF2F4' },

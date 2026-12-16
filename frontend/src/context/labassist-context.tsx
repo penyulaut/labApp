@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 
@@ -26,6 +27,8 @@ type LabAssistContextValue = {
   user: User | null;
   accessToken: string | null;
   isHydrating: boolean;
+  sessionNotice: string | null;
+  clearSessionNotice: () => void;
   login: (identity: string, password: string) => Promise<User>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<User | null>;
@@ -44,9 +47,15 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
   const [user, setUser] = useState<User | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isHydrating, setIsHydrating] = useState(true);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [dataVersion, setDataVersion] = useState(0);
   const [selectedSchedule, setSelectedSchedule] = useState<ApiSchedule | null>(null);
   const [evidencePhoto, setEvidencePhoto] = useState<string | null>(null);
+  const hasAuthenticatedSessionRef = useRef(false);
+
+  const clearSessionNotice = useCallback(() => {
+    setSessionNotice(null);
+  }, []);
 
   const bumpDataVersion = useCallback(() => {
     setDataVersion((current) => current + 1);
@@ -59,6 +68,10 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
 
   useEffect(() => {
     setOnUnauthorized(() => {
+      if (hasAuthenticatedSessionRef.current) {
+        setSessionNotice('Sesi Anda telah berakhir. Silakan masuk kembali.');
+      }
+      hasAuthenticatedSessionRef.current = false;
       setUser(null);
       setAccessToken(null);
       setSelectedSchedule(null);
@@ -74,6 +87,7 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
         if (!stored.accessToken && !stored.refreshToken) {
           return;
         }
+        hasAuthenticatedSessionRef.current = true;
         if (active && cachedUser) {
           setUser(cachedUser);
           setAccessToken(stored.accessToken);
@@ -82,6 +96,7 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
         const me = await authApi.me();
         await saveStoredUser(me);
         if (active) {
+          hasAuthenticatedSessionRef.current = true;
           setUser(me);
           setAccessToken(getAccessToken());
         }
@@ -89,6 +104,10 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
         const isAuthFailure =
           err instanceof ApiError && (err.status === 401 || err.status === 403);
         if (isAuthFailure || !(await getStoredUser())) {
+          if (isAuthFailure && hasAuthenticatedSessionRef.current) {
+            setSessionNotice('Sesi Anda telah berakhir. Silakan masuk kembali.');
+          }
+          hasAuthenticatedSessionRef.current = false;
           await clearAuthTokens();
           if (active) {
             setUser(null);
@@ -114,6 +133,8 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
       setAuthTokens(session.accessToken, session.refreshToken),
       saveStoredUser(session.user),
     ]);
+    hasAuthenticatedSessionRef.current = true;
+    setSessionNotice(null);
     setUser(session.user);
     setAccessToken(session.accessToken);
     setDataVersion((current) => current + 1);
@@ -122,6 +143,8 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
 
   const logout = useCallback(async () => {
     const refreshToken = getRefreshToken();
+    hasAuthenticatedSessionRef.current = false;
+    setSessionNotice(null);
     try {
       if (getAccessToken()) {
         await authApi.logout(refreshToken);
@@ -165,6 +188,8 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
       user,
       accessToken,
       isHydrating,
+      sessionNotice,
+      clearSessionNotice,
       login,
       logout,
       refreshUser,
@@ -179,6 +204,7 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
     [
       accessToken,
       bumpDataVersion,
+      clearSessionNotice,
       dataVersion,
       evidencePhoto,
       isHydrating,
@@ -186,6 +212,7 @@ export function LabAssistProvider({ children }: PropsWithChildren) {
       logout,
       refreshUser,
       selectedSchedule,
+      sessionNotice,
       updateUser,
       user,
     ],

@@ -6,6 +6,7 @@ import { ApiError } from "@/api/client";
 import { authApi } from "@/api/endpoints";
 import { compressPhotoUnderLimit } from "@/api/photo";
 import { formatIsoDate, getInitials } from "@/api/types";
+import { hasAnyAdminAccess, getRoleBadgeLabel } from "@/domain/permissions";
 import {
   AppButton,
   Avatar,
@@ -145,9 +146,10 @@ export default function ProfileScreen() {
     ]);
   };
 
-  const roleLabel =
-    user?.role === "admin"
-      ? "Koordinator Laboratorium"
+  const roleLabel = user?.isSuperAdmin
+    ? "Superadmin Laboratorium"
+    : hasAnyAdminAccess(user) && getRoleBadgeLabel(user) !== "Asisten"
+      ? `${getRoleBadgeLabel(user)} Laboratorium`
       : "Asisten Laboratorium";
   const statusLabel =
     user?.status === "active"
@@ -245,9 +247,9 @@ export default function ProfileScreen() {
 
       <Panel style={styles.otherPanel}>
         <Text style={styles.sectionTitle}>Lainnya</Text>
-        {user?.role === "admin" ? (
+        {hasAnyAdminAccess(user) ? (
           <AppButton
-            title="Panel Koordinator"
+            title="Panel Pengurus"
             variant="outline"
             onPress={() => router.push("/admin")}
           />

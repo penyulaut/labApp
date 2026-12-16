@@ -28,6 +28,7 @@ import {
 } from '@/components/labassist-ui';
 import { colors } from '@/constants/labassist';
 import { useLabAssist } from '@/context/labassist-context';
+import { hasPermission } from '@/domain/permissions';
 import { showAlert } from '@/utils/alert';
 
 export default function AnnouncementsScreen() {
@@ -236,7 +237,7 @@ export default function AnnouncementsScreen() {
     ]);
   };
 
-  const isAdmin = user?.role === 'admin';
+  const canManageAnnouncements = hasPermission(user, 'manage_announcements');
 
   return (
     <Page refreshing={refreshing} onRefresh={() => void loadAnnouncements(true)}>
@@ -246,7 +247,7 @@ export default function AnnouncementsScreen() {
         subtitle="Informasi dan agenda terbaru dari Koordinator Laboratorium."
         onBack={() => router.back()}
         action={
-          isAdmin ? (
+          canManageAnnouncements ? (
             <AppButton
               compact
               variant="outline"
@@ -257,7 +258,7 @@ export default function AnnouncementsScreen() {
         }
       />
 
-      {isAdmin && showCreate ? (
+      {canManageAnnouncements && showCreate ? (
         <Panel style={styles.createPanel}>
           <Text style={styles.createTitle}>Pengumuman baru</Text>
           <TextField
@@ -322,7 +323,7 @@ export default function AnnouncementsScreen() {
                     {item.role === 'admin' ? 'Koordinator Lab' : 'Asisten Lab'}
                   </Text>
                 </View>
-                {isAdmin ? (
+                {canManageAnnouncements ? (
                   <AppButton
                     compact
                     variant="danger"
@@ -349,7 +350,7 @@ export default function AnnouncementsScreen() {
                     <ActivityIndicator color={colors.green} style={styles.commentLoader} />
                   ) : comments.length ? (
                     comments.map((comment) => {
-                      const canDelete = isAdmin || comment.userId === user?.id;
+                      const canDelete = canManageAnnouncements || comment.userId === user?.id;
                       return (
                         <View key={comment.id} style={styles.commentItem}>
                           <Avatar
